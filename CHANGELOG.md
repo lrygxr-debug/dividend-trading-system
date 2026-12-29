@@ -6,6 +6,9 @@
 
 ### 新增
 
+- B 模式通过 `git finish` 补写变更记录、检查依赖和测试、提交并推送 main。增加临时仓库测试，验证失败拦截与推送重试。
+- main 的看板源码或策略变化会触发 Actions 重新取数、构建并发布 Pages。纯文档变更仅运行离线 CI。
+
 - 开发依赖、Windows Python 3.15 版本快照、编辑器与 Git 配置、默认离线测试及只读 GitHub Actions 测试工作流。
 - 支持设置 DIVIDEND_TEST_CACHE 在断网时用完整行情缓存回放回测和看板构建。
 - [开发手册](DEVELOPMENT.md) 和 [AI 接手指南](AGENTS.md)，补充 Windows、macOS 和 Linux 环境、数据流、发布流程与交接检查。
@@ -14,7 +17,7 @@
 
 - README 增加本地启动入口，说明定时刷新、生成文件与模型税率边界。
 - 回归测试使用 pytest，开发者需安装 `requirements-dev.txt`。默认跳过联网用例，用 `python -m pytest -m network` 单独运行。联网测试隔离缓存和输出，要求回测可用并校验两份看板。
-- 未更改策略参数、生产依赖或每日发布工作流。
+- 保留策略参数、生产依赖和每日刷新时间。
 
 ## 2026-12-29 · 已有提交回顾
 

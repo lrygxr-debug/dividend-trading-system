@@ -106,33 +106,42 @@ python -X utf8 -m uvicorn server:app --host 127.0.0.1 --port 8000
 
 ## 5. Git 与交付
 
-工作区干净且准备开始新任务时，从最新 main 建分支。继续未合并的开发分支时保留当前分支。
+本项目默认使用 B 模式。每次任务完成后，代码助手按 [AGENTS.md](AGENTS.md) 执行交付。自己编辑时运行一次 `git finish` 标记完成。普通保存和普通 `git commit` 不会触发推送。
+
+### 新克隆一次性设置
+
+确保 Git 已登录有写权限的 GitHub 账号，并使用 README 的虚拟环境。在 PowerShell 中设置本仓库的快捷命令。
+
+```powershell
+git config --local alias.finish '!./.venv-dev/Scripts/python.exe -X utf8 scripts/finish.py'
+git finish -h
+git config --get user.name
+git config --get user.email
+```
+
+macOS / Linux 使用 `git config --local alias.finish '!./.venv-dev/bin/python -X utf8 scripts/finish.py'`。也可以直接用虚拟环境运行 `python -X utf8 scripts/finish.py`。若缺少提交身份，使用 `git config --local user.name "你的名字"` 和 `git config --local user.email "你的提交邮箱"`。脚本仅接受本仓库的 HTTPS origin 推送地址。
+
+### 日常交付
 
 ```sh
-git fetch origin
+git status -sb
 git switch main
 git pull --ff-only origin main
-git switch -c feat/stock-filter
+# 完成修改后，按实际文件替换示例
+git add -- README.md
+git diff --cached
+git finish "补充看板操作说明"
 git status -sb
 ```
 
-使用 `feat/`、`fix/`、`docs/`、`chore/` 等前缀。首次提交前用 `git config --get user.name` 和 `git config --get user.email` 检查身份。若未设置，用 `git config --local user.name "你的名字"` 和 `git config --local user.email "你的提交邮箱"` 仅为本仓库配置。
-
-例如，仅更新文档时可执行以下检查和提交。
-
-```sh
-git diff --check
-git add README.md DEVELOPMENT.md CHANGELOG.md
-git diff --cached --stat
-git diff --cached --check
-git diff --cached
-git commit -m "docs: clarify local setup"
-```
-
-按实际改动选择文件。更新 CHANGELOG 的「未发布」及相关文档。需要发布分支时用 `git push -u origin HEAD`，再发起合并请求，写明目的、测试结果和剩余风险。合并前检查远端是否已有每日机器人提交。
+- 先核对所有未推送提交和暂存内容，避免混入无关文件。脚本会将本地 main 上领先远端的提交一起上传。不传说明时按文件名生成中文摘要。若已暂存 CHANGELOG 则使用手写内容，否则自动在未发布区增加一条记录。
+- 有未暂存、未跟踪文件、待处理 Git 操作、生成物变更或远端领先时停止。处理后重新检查，禁止强制推送。需要单独审核时可另建分支走 PR。
+- [脚本](scripts/finish.py) 检查依赖和离线测试。修改策略、数据、管线、模板、构建器或生产依赖时还要通过联网测试。测试失败会保留暂存内容，修正后重新暂存并执行 git finish。
+- 已提交但推送失败时，核对 `git log origin/main..HEAD --oneline`。网络或登录恢复后运行 `git finish --retry`。如果远端有新提交，先 fetch 并核对差异，完成同步后再重试。不会重复提交。
+- 上传成功后查看 [Actions](https://github.com/lrygxr-debug/dividend-trading-system/actions) 核实 CI 和部署。云端刷新会提交生成物，下次开发先拉取最新 main。
 
 ## 6. 自动化
 
 - [离线 CI](.github/workflows/tests.yml) 在 PR、推送 main 或手动触发时安装开发依赖并运行默认测试，不发布看板。
-- [每日刷新](.github/workflows/daily_update.yml) 计划于 UTC 周一至五 07:30 运行，也可手动触发。两者都会抓取数据、提交生成物并部署 docs。推送 main 且变更 docs/index.html 时直接部署。仓库需允许工作流写入，并启用 Actions 发布 Pages。
+- [每日刷新](.github/workflows/daily_update.yml) 计划于 UTC 周一至五 07:30 运行，也可手动触发。两者都会抓取数据、提交生成物并部署 docs。推送 main 时，影响看板的源码变化会先测试、刷新再部署，仅变更 docs/index.html 时直接部署。仓库需允许工作流写入，并启用 Actions 发布 Pages。
 - Linux 可选用 [daily_cron.sh](scripts/daily_cron.sh)。在按北京时间运行的 cron 中设置 `30 15 * * 1-5 PATH=/绝对路径/.venv-dev/bin:/usr/bin:/bin bash /绝对路径/scripts/daily_cron.sh`。替换两处路径，日志见 `output/cron.log`。本地脚本不会推送 Git。

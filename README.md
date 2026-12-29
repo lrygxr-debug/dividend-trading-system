@@ -6,6 +6,8 @@
 
 [开发与测试](DEVELOPMENT.md) · [变更记录](CHANGELOG.md) · [AI 接手指南](AGENTS.md) · [仓库看板快照](docs/index.html)
 
+**开发完成后自动上传（B 模式）** 在 main 上按文件暂存修改，运行 `git finish "中文变更说明"`。助手按 [交付约定](AGENTS.md) 自动执行。手动编辑时由你运行一次命令标记完成。新电脑需先[配置本地别名](DEVELOPMENT.md#5-git-与交付)。
+
 ## 快速开始
 
 仅查看历史结果时，用浏览器打开本地 `docs/index.html`。运行以下命令可启动本地 API 和看板。先在仓库根目录打开 PowerShell。

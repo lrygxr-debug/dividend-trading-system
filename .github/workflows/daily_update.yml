@@ -5,6 +5,14 @@ on:
     branches: [main]
     paths:
       - 'docs/index.html'
+      - 'config/**'
+      - 'engine/**'
+      - 'data/**'
+      - 'cli.py'
+      - 'pipeline.py'
+      - 'build_dashboard.py'
+      - 'dashboard_template.html'
+      - 'requirements.txt'
   schedule:
     # 北京时间每个交易日 15:30（UTC 07:30）自动拉取最新收盘行情、10年期国债收益率与每日观点
     - cron: '30 7 * * 1-5'
@@ -25,12 +33,30 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect source changes
+        id: changes
+        if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if ! git diff --quiet "$BEFORE" "$GITHUB_SHA" -- config engine data cli.py pipeline.py build_dashboard.py dashboard_template.html requirements.txt; then
+            echo "refresh=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-python@v5
+        if: github.event_name != 'push' || steps.changes.outputs.refresh == 'true'
+        with:
+          python-version: "3.15"
 
       - name: Refresh market data, 10Y Treasury yield, and daily viewpoint
-        if: github.event_name != 'push'
+        if: github.event_name != 'push' || steps.changes.outputs.refresh == 'true'
         run: |
           python3 -m pip install --upgrade pip
-          pip install -r requirements.txt
+          python3 -m pip install -r requirements-dev.txt
+          python3 -m pytest -q
           python3 cli.py --refresh
           python3 build_dashboard.py
           git config user.name "github-actions[bot]"
