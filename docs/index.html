@@ -2194,9 +2194,18 @@
         renderDailyTab();
       });
 
-      // Dynamic Refresh button when served over live FastAPI backend
+      // Dynamic Refresh button: live FastAPI backend vs GitHub Pages cloud action link
       const btnRefresh = document.getElementById('btn-live-refresh');
-      if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
+      if (window.location.hostname.endsWith('.github.io')) {
+        const owner = window.location.hostname.split('.')[0];
+        const repo = (window.location.pathname.split('/').filter(Boolean)[0]) || 'dividend-trading-system';
+        btnRefresh.classList.remove('hidden');
+        btnRefresh.textContent = '云端手动刷新行情 ↗';
+        btnRefresh.title = '每日15:30自动更新，点击可前往 GitHub Actions 手动立即刷新';
+        btnRefresh.addEventListener('click', () => {
+          window.open(`https://github.com/${owner}/${repo}/actions/workflows/daily_update.yml`, '_blank', 'noopener');
+        });
+      } else if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
         fetch('/api/health').then(r => r.ok ? r.json() : null).then(info => {
           if (!info || !info.live_refresh) return;
           btnRefresh.classList.remove('hidden');

@@ -1,5 +1,7 @@
 # 红利股量化交易系统 (High-Dividend Stock Trading System)
 
+🌐 **在线网站**：https://lrygxr-debug.github.io/dividend-trading-system/ （每个交易日北京时间 **15:30** 收盘后由 GitHub Actions 自动刷新最新行情、10年期国债收益率与每日观点分析）
+
 一套融合**高股息收租复利纪律**、**十年股债利差估值安全垫**、**银行/红利与大盘跷跷板对冲**，以及**用户自定义技术规则 + 洪灏四维非重叠共振技术框架**的 A 股红利交易系统。
 
 ## 系统核心逻辑
