@@ -1,13 +1,19 @@
 """
 参数边界校验与魔法数字重构回归测试。
-运行：python3 tests/test_config_and_regression.py
+离线运行 python -m pytest，联网运行 python -m pytest -m network。
 """
 
 from __future__ import annotations
 
 import copy
+import os
+import shutil
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -74,7 +80,46 @@ def test_fifo_tax_boundaries() -> None:
     assert abs(etf_impact["annual_trading_friction_pct"] - 0.05) < 1e-6
 
 
+@pytest.mark.network
 def test_pipeline_and_ui_config_sync() -> None:
+    _run_isolated_pipeline()
+
+
+def test_cached_pipeline(monkeypatch) -> None:
+    source = os.environ.get("DIVIDEND_TEST_CACHE")
+    if not source:
+        pytest.skip("设置 DIVIDEND_TEST_CACHE 指向完整行情缓存后可离线回放")
+
+    def reject_request(*args, **kwargs):
+        pytest.fail("回放期间发生 HTTP 请求，请检查行情缓存是否完整")
+
+    monkeypatch.setattr("requests.Session.request", reject_request)
+    _run_isolated_pipeline(Path(source))
+
+
+def _run_isolated_pipeline(source: Path | None = None) -> None:
+    # 生产管线会覆盖日报、快照与 Pages。测试使用独立缓存及输出目录。
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        output = root / "output"
+        cache = root / "data_cache"
+        if source is not None:
+            assert (source / "realtime_quotes.json").is_file(), "请选择完整的 data_cache 目录"
+            shutil.copytree(source, cache, ignore=shutil.ignore_patterns("snapshots"))
+        with (
+            patch("pipeline.OUTPUT_DIR", output),
+            patch("build_dashboard.OUTPUT_DIR", output),
+            patch("build_dashboard.ROOT", root),
+            patch("data.fetcher.CACHE_DIR", cache),
+            patch("engine.commentary.SNAPSHOT_DIR", cache / "snapshots"),
+        ):
+            _check_pipeline_and_ui_config_sync()
+            dashboard = (output / "dashboard.html").read_bytes()
+            assert dashboard and dashboard == (root / "docs/index.html").read_bytes()
+            assert b"__EMBEDDED_DATA_PLACEHOLDER__" not in dashboard
+
+
+def _check_pipeline_and_ui_config_sync() -> None:
     report = run_full_pipeline(force_refresh=False, run_backtest=True)
     packed = pack_report_for_ui(report)
     cfg = packed["config"]
@@ -88,9 +133,9 @@ def test_pipeline_and_ui_config_sync() -> None:
     # [用户确认 2026-12-29] 回测防飞刀 ADX 与实盘同源；夏普 rf 取真实10Y国债均值（合理区间 0.5%–6%）
     assert "knife_adx_threshold" not in STRATEGY_CONFIG["backtest"]
     bt = report.get("backtest") or {}
-    if bt.get("available"):
-        rf_pct = bt.get("sharpe_rf_annual_pct")
-        assert rf_pct is not None and 0.5 <= rf_pct <= 6.0, rf_pct
+    assert bt.get("available"), bt.get("reason", "回测不可用")
+    rf_pct = bt.get("sharpe_rf_annual_pct")
+    assert rf_pct is not None and 0.5 <= rf_pct <= 6.0, rf_pct
 
 
 if __name__ == "__main__":
