@@ -101,8 +101,8 @@ def pack_report_for_ui(report: Dict[str, Any]) -> Dict[str, Any]:
 
 
 STANDALONE_THEME_STYLE = """  <style id="standalone-theme">
-    :root {
-      --background: #f8fafc;
+    :root, [data-theme="light"] {
+      --background: #f7f8fa;
       --foreground: #0f172a;
       --card: #ffffff;
       --card-foreground: #0f172a;
@@ -110,44 +110,53 @@ STANDALONE_THEME_STYLE = """  <style id="standalone-theme">
       --secondary: #e2e8f0;
       --secondary-foreground: #1e293b;
       --muted: #f1f5f9;
-      --muted-foreground: #475569;
-      --border: #cbd5e1;
+      --muted-foreground: #64748b;
+      --border: rgba(15, 23, 42, 0.085);
       --primary: #2563eb;
       --primary-foreground: #ffffff;
-      --success: #16a34a;
+      --success: #059669;
       --warning: #d97706;
-      --error: #dc2626;
+      --error: #e11d48;
       --chart-1: #2563eb;
-      --chart-2: #10b981;
+      --chart-2: #059669;
       --chart-3: #d97706;
-      --chart-4: #dc2626;
+      --chart-4: #e11d48;
       --chart-5: #0891b2;
       --chart-6: #65a30d;
+      color-scheme: light;
     }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --background: #0b1120;
-        --foreground: #e2e8f0;
-        --card: #111827;
-        --card-foreground: #f1f5f9;
-        --content: #1e293b;
-        --secondary: #1e293b;
-        --secondary-foreground: #e2e8f0;
-        --muted: #1e293b;
-        --muted-foreground: #94a3b8;
-        --border: #334155;
-        --primary: #3b82f6;
-        --primary-foreground: #ffffff;
-        --success: #22c55e;
-        --warning: #f59e0b;
-        --error: #ef4444;
-        --chart-1: #3b82f6;
-        --chart-2: #10b981;
-        --chart-3: #f59e0b;
-        --chart-4: #ef4444;
-        --chart-5: #06b6d4;
-        --chart-6: #84cc16;
-      }
+    [data-theme="dark"] {
+      --background: #0b0e14;
+      --foreground: #f1f5f9;
+      --card: #131720;
+      --card-foreground: #f1f5f9;
+      --content: #1a202c;
+      --secondary: #1e2532;
+      --secondary-foreground: #e2e8f0;
+      --muted: #1a202c;
+      --muted-foreground: #8b98ad;
+      --border: rgba(255, 255, 255, 0.08);
+      --primary: #3b82f6;
+      --primary-foreground: #ffffff;
+      --success: #10b981;
+      --warning: #f59e0b;
+      --error: #f43f5e;
+      --chart-1: #3b82f6;
+      --chart-2: #10b981;
+      --chart-3: #f59e0b;
+      --chart-4: #f43f5e;
+      --chart-5: #06b6d4;
+      --chart-6: #84cc16;
+      color-scheme: dark;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    }
+    .surface {
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03), 0 8px 24px -16px rgba(15, 23, 42, 0.08);
+    }
+    [data-theme="dark"] .surface {
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 12px 28px -18px rgba(0, 0, 0, 0.45);
     }
   </style>
 """
