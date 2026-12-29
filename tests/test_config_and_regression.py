@@ -85,6 +85,13 @@ def test_pipeline_and_ui_config_sync() -> None:
     assert cfg["special_dividend_cap_mult"] == STRATEGY_CONFIG["special_dividend_cap_mult"]
     assert len(packed["assets"]) == 23
 
+    # [用户确认 2026-12-29] 回测防飞刀 ADX 与实盘同源；夏普 rf 取真实10Y国债均值（合理区间 0.5%–6%）
+    assert "knife_adx_threshold" not in STRATEGY_CONFIG["backtest"]
+    bt = report.get("backtest") or {}
+    if bt.get("available"):
+        rf_pct = bt.get("sharpe_rf_annual_pct")
+        assert rf_pct is not None and 0.5 <= rf_pct <= 6.0, rf_pct
+
 
 if __name__ == "__main__":
     test_config_validation_boundaries()

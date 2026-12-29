@@ -32,10 +32,14 @@ class Lot:
     bucket: str  # "core" or "swing"
 
 
-def _calc_perf_metrics(dates: List[str], equity: np.ndarray) -> Dict[str, Any]:
+def _calc_perf_metrics(dates: List[str], equity: np.ndarray, rf_annual: Optional[float] = None) -> Dict[str, Any]:
+    """rf_annual：夏普无风险利率（小数）。[用户确认 2026-12-29] 默认传入回测区间真实中国10Y国债均值；
+    仅当国债数据缺失时回退到 STRATEGY_CONFIG['backtest']['sharpe_rf_fallback_annual']。"""
     if len(equity) < 20:
         return {}
     bt_cfg = STRATEGY_CONFIG["backtest"]
+    if rf_annual is None:
+        rf_annual = bt_cfg["sharpe_rf_fallback_annual"]
     td_yr = STRATEGY_CONFIG["trading_days_per_year"]
     cal_yr = STRATEGY_CONFIG["calendar_days_per_year"]
     eq = np.asarray(equity, dtype=float)
@@ -49,7 +53,7 @@ def _calc_perf_metrics(dates: List[str], equity: np.ndarray) -> Dict[str, Any]:
 
     daily_ret = np.diff(eq) / eq[:-1]
     ann_vol = float(np.std(daily_ret) * np.sqrt(td_yr) * 100.0)
-    rf_daily = bt_cfg["sharpe_rf_annual"] / float(td_yr)
+    rf_daily = rf_annual / float(td_yr)
     excess = daily_ret - rf_daily
     sharpe = float((np.mean(excess) / (np.std(excess) + 1e-12)) * np.sqrt(td_yr))
     calmar = float(cagr / abs(max_dd)) if abs(max_dd) > 0.01 else 0.0
@@ -190,7 +194,10 @@ def run_portfolio_backtest(
     tdf["date_dt"] = pd.to_datetime(tdf["date"])
     cal_dt = pd.DataFrame({"date": dates, "date_dt": pd.to_datetime(dates)})
     cgb_aligned = pd.merge_asof(cal_dt, tdf[["date_dt", "yield_10y"]], on="date_dt", direction="backward")
-    cgb_arr = cgb_aligned["yield_10y"].bfill().fillna(2.2).values
+    rf_fallback_pct = STRATEGY_CONFIG["backtest"]["sharpe_rf_fallback_annual"] * 100.0  # 仅在国债序列完全缺失时生效
+    cgb_arr = cgb_aligned["yield_10y"].bfill().fillna(rf_fallback_pct).values
+    # [用户确认 2026-12-29] 夏普无风险利率 = 回测区间真实中国10Y国债收益率均值（替代固定 2.0%）
+    sharpe_rf_annual = float(np.nanmean(cgb_arr)) / 100.0 if len(cgb_arr) else None
 
     # 为每只标的预计算全量指标、股债利差、不复权价及除息日字典
     asset_data: Dict[str, Dict[str, Any]] = {}
@@ -309,7 +316,7 @@ def run_portfolio_backtest(
     park_floor = bt_cfg["cash_park_floor_annual"]
     rsi_hot_max12 = bt_cfg["rsi_hot_max12"]
     entry_sp_min = bt_cfg["entry_spread_min"]
-    knife_adx_th = bt_cfg["knife_adx_threshold"]
+    knife_adx_th = STRATEGY_CONFIG["adx_strong_min"]  # [用户确认 2026-12-29] 与实盘洪灏 ADX>25 同源
     max_swing_ratio = bt_cfg["max_swing_slot_ratio"]
     min_cash_res = bt_cfg["min_cash_reserve_ratio"]
     min_cash_after = bt_cfg["min_cash_after_buy_ratio"]
@@ -543,11 +550,12 @@ def run_portfolio_backtest(
         "period": f"{dates[0]} ~ {dates[-1]}",
         "initial_capital": initial_capital,
         "universe": [{"code": c, "name": STOCK_POOL_MAP[c].name, "sector": STOCK_POOL_MAP[c].sector} for c in valid_codes],
+        "sharpe_rf_annual_pct": round(sharpe_rf_annual * 100.0, 2) if sharpe_rf_annual is not None else None,
         "metrics": {
-            "strategy": _calc_perf_metrics(dates, strat_eq),
-            "buy_hold": _calc_perf_metrics(dates, bh_eq),
-            "dividend_etf": _calc_perf_metrics(dates, etf_eq),
-            "hs300": _calc_perf_metrics(dates, hs300_eq),
+            "strategy": _calc_perf_metrics(dates, strat_eq, sharpe_rf_annual),
+            "buy_hold": _calc_perf_metrics(dates, bh_eq, sharpe_rf_annual),
+            "dividend_etf": _calc_perf_metrics(dates, etf_eq, sharpe_rf_annual),
+            "hs300": _calc_perf_metrics(dates, hs300_eq, sharpe_rf_annual),
         },
         "trading_stats": {
             "total_trades": total_trades,
