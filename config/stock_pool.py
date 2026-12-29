@@ -202,8 +202,8 @@ STRATEGY_CONFIG = {
     "calendar_days_per_year": 365.25,   # [历法常数] 含闰年平均年天数
     "etf_swing_min_pct": 10.0,          # [图2第4节指定] 红利ETF波段空间阈值 10%
     "stock_swing_min_pct": 20.0,        # [图2第4节指定] 高股息个股波段空间阈值 20%
-    "dividend_tax_short_days": 30,      # [法定规则] 财税[2015]101号：持股 ≤ 1个月（30天）
-    "dividend_tax_mid_days": 365,       # [法定规则] 财税[2015]101号：持股 1个月以上至1年（365天）
+    "dividend_tax_short_days": 30,      # [情景近似] 仅供滑块，回测按月对日
+    "dividend_tax_mid_days": 365,       # [情景近似] 仅供滑块，回测按年对日
     "dividend_tax_lt_30d": 0.20,        # [法定规则] 20% 股息红利个人所得税
     "dividend_tax_30d_1y": 0.10,        # [法定规则] 10% 股息红利个人所得税
     "dividend_tax_gt_1y": 0.00,         # [法定规则] 0% 免征个人所得税

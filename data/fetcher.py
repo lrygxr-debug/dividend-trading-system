@@ -201,46 +201,54 @@ class MarketDataFetcher:
             if not df.empty:
                 return df
 
-        url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+        hosts = ("https://proxy.finance.qq.com/ifzqgtimg", "https://ifzq.gtimg.cn",
+                 "https://web.ifzq.gtimg.cn")
+        index = any(b["tencent_symbol"] == tencent_symbol for b in BENCHMARKS.values())
         max_bars = DATA_FETCH_CONFIG["tencent_max_bars_per_request"]
         all_bars: List[List[Any]] = []
         for start, end in KLINE_CHUNKS:
             adj_flag = adjust if adjust else ""
             param = f"{tencent_symbol},day,{start},{end},{max_bars},{adj_flag}"
-            try:
-                resp = self._get_json(url, params={"param": param})
-                sym_data = (resp.get("data") or {}).get(tencent_symbol) or {}
-                bars = sym_data.get(f"{adjust}day") if adjust else sym_data.get("day")
-                if not bars:
-                    bars = sym_data.get("day") or sym_data.get("qfqday") or []
-                if bars:
+            errors = []
+            for host in hosts:
+                try:
+                    resp = self._get_json(host + "/appstock/app/fqkline/get",
+                                          params={"param": param}, retries=1)
+                    sym_data = (resp.get("data") or {}).get(tencent_symbol) or {}
+                    field = "day" if index or not adjust else f"{adjust}day"
+                    bars = sym_data.get(field)
+                    if not bars:
+                        if not all_bars and not sym_data.get("day") and sym_data and resp.get("code") == 0:
+                            # 上市前没有行情。已出现交易后的空区间必须换源验证。
+                            break
+                        raise ValueError(f"缺少 {field}")
                     all_bars.extend(bars)
-            except Exception:
-                continue
-
+                    break
+                except (RuntimeError, ValueError, AttributeError) as exc:
+                    errors.append(str(exc))
+            else:
+                raise RuntimeError(f"{param} 分段缺失，停止生成残缺指标: {errors}")
         df = self._parse_tencent_bars(all_bars)
-        if not df.empty:
-            df.to_csv(cache_path, index=False)
+        if df.empty:
+            raise ValueError(f"{tencent_symbol} 无有效日线")
+        df.to_csv(cache_path, index=False)
         return df
+
+    @staticmethod
+    def aggregate_weekly(daily: pd.DataFrame) -> pd.DataFrame:
+        """本周尚未结束时保留最新交易日，周末和节假日不补造 K 线。"""
+        if daily.empty:
+            return daily.copy()
+        frame = daily.sort_values("date").drop_duplicates("date", keep="last")
+        week = pd.to_datetime(frame.date).dt.to_period("W-FRI")
+        return frame.groupby(week).agg({
+            "date": "last", "open": "first", "close": "last",
+            "high": "max", "low": "min", "volume": "sum",
+        }).reset_index(drop=True)
 
     def fetch_kline_weekly(self, tencent_symbol: str, force_refresh: bool = False) -> pd.DataFrame:
-        cache_path = self.cache_dir / "klines_week" / f"{tencent_symbol}.csv"
-        if cache_path.exists() and not force_refresh:
-            df = pd.read_csv(cache_path)
-            if not df.empty:
-                return df
-
-        url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
-        max_bars = DATA_FETCH_CONFIG["tencent_max_bars_per_request"]
-        end_dt = KLINE_CHUNKS[-1][1]
-        param = f"{tencent_symbol},week,2015-06-01,{end_dt},{max_bars},qfq"
-        resp = self._get_json(url, params={"param": param})
-        sym_data = (resp.get("data") or {}).get(tencent_symbol) or {}
-        bars = sym_data.get("qfqweek") or sym_data.get("week") or []
-        df = self._parse_tencent_bars(bars)
-        if not df.empty:
-            df.to_csv(cache_path, index=False)
-        return df
+        daily = self.fetch_kline_daily(tencent_symbol, adjust="qfq", force_refresh=force_refresh)
+        return self.aggregate_weekly(daily)
 
     # ------------------------------------------------------------------
     # 3. 实时估值快照 (价格、涨跌幅、PE_TTM、PB、总市值)
@@ -508,12 +516,12 @@ class MarketDataFetcher:
         for code, b in BENCHMARKS.items():
             sym = b["tencent_symbol"]
             klines_qfq[code] = self.fetch_kline_daily(sym, adjust="qfq", force_refresh=force_refresh)
-            klines_week[code] = self.fetch_kline_weekly(sym, force_refresh=force_refresh)
+            klines_week[code] = self.aggregate_weekly(klines_qfq[code])
 
         def _worker(asset: AssetSpec) -> Tuple[str, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, Dict[str, Any]]:
             qfq = self.fetch_kline_daily(asset.tencent_symbol, adjust="qfq", force_refresh=force_refresh)
             raw = self.fetch_kline_daily(asset.tencent_symbol, adjust="", force_refresh=force_refresh)
-            wk = self.fetch_kline_weekly(asset.tencent_symbol, force_refresh=force_refresh)
+            wk = self.aggregate_weekly(qfq)
             div = self.fetch_dividends(asset, force_refresh=force_refresh)
             fin = self.fetch_financials(asset, force_refresh=force_refresh)
             return asset.code, qfq, raw, wk, div, fin
@@ -533,6 +541,10 @@ class MarketDataFetcher:
                 except Exception as exc:
                     print(f"  [WARN] {asset.code} {asset.name} 数据拉取失败: {exc}")
 
+        missing = [a.code for a in STOCK_POOL if a.code not in klines_raw or klines_raw[a.code].empty
+                   or klines_qfq[a.code].empty]
+        if missing:
+            raise RuntimeError(f"日线不完整，保留上次报告，失败标的 {missing}")
         print(
             f"[{datetime.now().strftime('%H:%M:%S')}] 数据拉取完成："
             f"国债曲线 {len(treasury_df)} 天（最新 {treasury_df['date'].iloc[-1]}，"

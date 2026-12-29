@@ -37,11 +37,11 @@ def print_stock_detail(item: dict) -> None:
     print("-" * 76)
     if not f.get("is_bond_cash"):
         print(
-            f"[十年股债利差] 现价 {f['current_price']} | 当前TTM股息率 {f['current_div_yield']:.2f}% | "
+            f"[十年股债利差] 现价 {f['current_price']} | 有效股息率 {f['effective_div_yield']:.2f}% | "
             f"10年均息 {f['div_yield_10y_avg']:.2f}% | 10Y国债 {f['current_cgb_10y']:.4f}%"
         )
         print(
-            f"               当前利差 +{f['current_spread']:.2f}% (10年分位 {f['spread_10y_percentile']:.1f}%) | "
+            f"               当前利差 +{f['effective_spread']:.2f}% (10年分位 {f['spread_10y_percentile']:.1f}%) | "
             f"10年均息-现国债 +{f['spread_10y_avg_vs_now_cgb']:.2f}% | 连续分红 {f['consecutive_div_years']} 年"
         )
         print(
@@ -137,8 +137,8 @@ def main() -> None:
         r6 = d["rsi"]["rsi6"] if d.get("available") else 50.0
         sp_sc = f.get("spread_score", 0.0)
         print(
-            f"{a['code']:<8}{a['name']:<10}{f['current_price']:>7.2f}{f['current_div_yield']:>6.2f}%"
-            f"{f['current_spread']:>+7.2f}%{sp_sc:>6.1f}{sig['composite_score']:>6.1f}{dist:>+7.1f}%{dw60_s}{r6:>6.1f}  {sig['action_label']}"
+            f"{a['code']:<8}{a['name']:<10}{f['current_price']:>7.2f}{f['effective_div_yield']:>6.2f}%"
+            f"{f['effective_spread']:>+7.2f}%{sp_sc:>6.1f}{sig['composite_score']:>6.1f}{dist:>+7.1f}%{dw60_s}{r6:>6.1f}  {sig['action_label']}"
         )
     bt = report.get("backtest") or {}
     if bt.get("available"):
@@ -146,7 +146,7 @@ def main() -> None:
         mhs = bt["metrics"]["hs300"]
         print("-" * 96)
         print(
-            f"[2018-2026实盘回测] 本系统总收益 {ms['total_return_pct']:+.2f}% (年化 {ms['cagr_pct']:.2f}%, "
+            f"[固定样本代理回测] 本系统总收益 {ms['total_return_pct']:+.2f}% (年化 {ms['cagr_pct']:.2f}%, "
             f"最大回撤 {ms['max_drawdown_pct']:.2f}%, 夏普 {ms['sharpe_ratio']:.2f}) "
             f"vs 沪深300 {mhs['total_return_pct']:+.2f}% (年化 {mhs['cagr_pct']:.2f}%, 最大回撤 {mhs['max_drawdown_pct']:.2f}%)"
         )

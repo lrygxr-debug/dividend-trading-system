@@ -129,11 +129,35 @@ def _check_pipeline_and_ui_config_sync() -> None:
     assert cfg["dividend_tax_mid_days"] == 365
     assert cfg["special_dividend_cap_mult"] == STRATEGY_CONFIG["special_dividend_cap_mult"]
     assert len(packed["assets"]) == 23
+    equity = {a["asset"]["code"]: a["fundamental"] for a in packed["assets"]
+              if not a["fundamental"]["is_bond_cash"]}
+    assert len(equity) == 19
+    assert packed["summary"]["avg_pool_spread"] == pytest.approx(
+        sum(f["effective_spread"] for f in equity.values()) / len(equity), abs=.00501)
+    for row in packed["daily_viewpoint"]["realtime_comparison"]:
+        f = equity[row["code"]]
+        assert row["live_div_yield"] == f["effective_div_yield"]
+        assert row["raw_spread"] == f["current_spread"]
+        if f["effective_dps"] > 0:
+            price = f["effective_dps"] * 100 / (packed["treasury"]["latest_10y"] + cfg["spread_excellent"])
+            assert row["target_price_spread_30"] == pytest.approx(price, abs=.00501)
+        if row["review_flags"]:
+            assert row["action_code"] not in ("STRONG_BUY", "LEFT_ACCUMULATE")
+    for plan in packed["allocation_plans"].values():
+        for h in plan["holdings"]:
+            if h["code"] in equity:
+                assert h["div_yield"] == equity[h["code"]]["effective_div_yield"]
+        assert plan["expected_portfolio_yield_pct"] == pytest.approx(
+            sum(h["weight_pct"] * h["div_yield"] / 100 for h in plan["holdings"]), abs=.02)
 
     # [用户确认 2026-12-29] 回测防飞刀 ADX 与实盘同源；夏普 rf 取真实10Y国债均值（合理区间 0.5%–6%）
     assert "knife_adx_threshold" not in STRATEGY_CONFIG["backtest"]
     bt = report.get("backtest") or {}
     assert bt.get("available"), bt.get("reason", "回测不可用")
+    assert {"core_only", "static_cash", "matched_cash"} <= bt["metrics"].keys()
+    assert all(t["date"] > t["signal_date"] for t in bt["recent_trades"])
+    assert bt["metrics"]["strategy"]["final_equity"] == pytest.approx(
+        bt["equity_curve"][-1]["strategy"] * bt["initial_capital"], abs=6)
     rf_pct = bt.get("sharpe_rf_annual_pct")
     assert rf_pct is not None and 0.5 <= rf_pct <= 6.0, rf_pct
 

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="红利股量化交易系统：实时股债利差对比、目标买价反推、MA120/60周线/洪灏四维共振与银行跷跷板。" />
+  <meta name="description" content="红利股量化交易系统：实时股债利差对比、目标参考价反推、MA120/60周线/洪灏四维共振与银行跷跷板。" />
   <title>红利 · 量化驾驶舱</title>
   <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
   <style>
@@ -148,7 +148,7 @@
             <!-- Row A: Target Spread Interactive Slider + Presets -->
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div class="flex items-center gap-2.5 flex-wrap">
-                <span class="text-xs font-medium text-[var(--muted-foreground)]">目标股债利差</span>
+                <span class="text-xs font-medium text-[var(--muted-foreground)]">目标有效利差</span>
                 <div id="spread-presets" class="inline-flex items-center gap-1">
                   <button class="chip-btn text-xs font-mono num px-2 py-0.5 rounded-md border hairline cursor-pointer" data-sp="2.5">+2.5%</button>
                   <button class="chip-btn text-xs font-mono num px-2 py-0.5 rounded-md border hairline cursor-pointer" data-sp="3.0" data-active="true">+3.0%</button>
@@ -170,7 +170,7 @@
             <div class="flex items-center justify-between gap-2">
               <div id="div-filters" class="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap pb-0.5">
                 <button class="chip-btn text-xs px-2.5 py-1 rounded-full border hairline cursor-pointer" data-filter="all_eq" data-active="true">全部 19</button>
-                <button class="chip-btn text-xs px-2.5 py-1 rounded-full border hairline cursor-pointer" data-filter="buy_zone" data-active="false">买点区</button>
+                <button class="chip-btn text-xs px-2.5 py-1 rounded-full border hairline cursor-pointer" data-filter="buy_zone" data-active="false">达标候选</button>
                 <button class="chip-btn text-xs px-2.5 py-1 rounded-full border hairline cursor-pointer" data-filter="met_target" data-active="false">利差达标</button>
                 <button class="chip-btn text-xs px-2.5 py-1 rounded-full border hairline cursor-pointer" data-filter="below120" data-active="false">破120日</button>
                 <button class="chip-btn text-xs px-2.5 py-1 rounded-full border hairline cursor-pointer" data-filter="beloww60" data-active="false">破60周</button>
@@ -189,8 +189,8 @@
                   <th class="py-2.5 pl-4 pr-2 text-left font-medium cursor-pointer hover:text-[var(--foreground)]" data-sort="priority">标的</th>
                   <th class="py-2.5 px-2 text-center font-medium w-[78px]">走势</th>
                   <th class="py-2.5 px-2 text-right font-medium cursor-pointer hover:text-[var(--foreground)]" data-sort="change">现价</th>
-                  <th class="py-2.5 px-2 text-right font-medium cursor-pointer hover:text-[var(--foreground)]" data-sort="spread">股息 / 利差 <span class="sort-ind" data-for="spread"></span></th>
-                  <th class="py-2.5 px-2 text-right font-medium cursor-pointer hover:text-[var(--foreground)]" data-sort="gap">目标买价 <span class="sort-ind" data-for="gap"></span></th>
+                  <th class="py-2.5 px-2 text-right font-medium cursor-pointer hover:text-[var(--foreground)]" data-sort="spread">有效利差 / 股息 <span class="sort-ind" data-for="spread"></span></th>
+                  <th class="py-2.5 px-2 text-right font-medium cursor-pointer hover:text-[var(--foreground)]" data-sort="gap">目标参考价 <span class="sort-ind" data-for="gap"></span></th>
                   <th class="py-2.5 px-2 text-center font-medium cursor-pointer hover:text-[var(--foreground)]" data-sort="distw60">买点锚 <span class="sort-ind" data-for="distw60"></span></th>
                   <th class="py-2.5 pl-2 pr-4 text-right font-medium cursor-pointer hover:text-[var(--foreground)]" data-sort="composite">状态 <span class="sort-ind" data-for="composite"></span></th>
                 </tr>
@@ -312,6 +312,7 @@
     <!-- ==================== VIEW 4: COMPOUNDING, BACKTEST & PLANNER ==================== -->
     <section id="panel-compound" class="hidden space-y-5">
       <!-- Backtest Hero Strip -->
+        <div id="bt-review" class="surface rounded-2xl px-5 py-4 text-xs leading-6"></div>
       <div id="bt-kpis" class="surface rounded-2xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border)] overflow-hidden"></div>
 
       <!-- Equity Curve + Annual Dividend Bars -->
@@ -321,8 +322,8 @@
             <div class="flex items-center gap-3 flex-wrap">
               <h2 class="text-sm font-semibold">2018–2026 净值曲线</h2>
               <div class="flex items-center gap-3 text-xs text-[var(--muted-foreground)]">
-                <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full" style="background:var(--chart-1)"></span>本系统</span>
-                <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full" style="background:var(--chart-2)"></span>红利复投</span>
+                <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full" style="background:var(--chart-1)"></span>固定池模拟</span>
+                <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full" style="background:var(--chart-2)"></span>持有复投</span>
                 <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full" style="background:var(--chart-3)"></span>510880</span>
                 <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full" style="background:var(--muted-foreground)"></span>沪深300</span>
               </div>
@@ -334,7 +335,7 @@
 
         <div class="lg:col-span-4 surface rounded-2xl p-4 sm:p-5 space-y-3 min-w-0">
           <div class="flex items-center justify-between">
-            <h2 class="text-sm font-semibold">年度税后股息</h2>
+            <h2 class="text-sm font-semibold">年度股息减已扣税</h2>
             <span id="bt-div-summary" class="text-xs font-mono num text-[var(--muted-foreground)]">--</span>
           </div>
           <canvas id="canvas-bt-div" height="270"></canvas>
@@ -362,7 +363,7 @@
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         <div class="lg:col-span-5 surface rounded-2xl p-4 sm:p-5 space-y-4 min-w-0">
           <div class="flex items-center justify-between gap-2">
-            <h2 class="text-sm font-semibold">FIFO 红利税与波段校验</h2>
+            <h2 class="text-sm font-semibold">税费情景 · 30/365 天近似，实际按账户 FIFO 与自然月、年复核</h2>
             <select id="tax-type" class="text-xs px-2.5 py-1 rounded-lg bg-[var(--content)] border hairline text-[var(--foreground)] focus:outline-none">
               <option value="stock">个股 (20%门槛)</option>
               <option value="etf">ETF (10%门槛)</option>
@@ -378,7 +379,7 @@
               <input id="tax-gain" type="range" min="2" max="50" value="16" class="clean-range w-full" />
             </div>
             <div>
-              <div class="flex justify-between mb-1.5"><span class="text-[var(--muted-foreground)]">股息率</span><span id="tax-dy-val" class="font-mono num font-semibold">4.8%</span></div>
+              <div class="flex justify-between mb-1.5"><span class="text-[var(--muted-foreground)]">有效股息率</span><span id="tax-dy-val" class="font-mono num font-semibold">4.8%</span></div>
               <input id="tax-dy" type="range" min="2.0" max="9.0" step="0.1" value="4.8" class="clean-range w-full" />
             </div>
           </div>
@@ -557,13 +558,34 @@
       }
 
       // ---- Compact Labels (No Sentence Badges!) ----
+      // 目标只收紧原策略候选，不把单纯的高利差升级为买点。
+      function screen(code) {
+        const a = assetMap[code], f = a.fundamental;
+        const candidate = ['STRONG_BUY','LEFT_ACCUMULATE'].includes(a.signal.action_code);
+        const spread = f.screen_spread ?? f.effective_spread;
+        const met = !f.is_bond_cash && spread != null && spread >= targetSpreadPct;
+        const dps = f.effective_dps ?? ((f.effective_div_yield ?? f.current_div_yield) * f.current_price / 100);
+        const target = !f.is_bond_cash && dps > 0 ? dps * 100 / (DATA.treasury.latest_10y + targetSpreadPct) : null;
+        const action = candidate && !met ? 'WAIT_SPREAD' : a.signal.action_code;
+        return {met, target, action, buy: candidate && met};
+      }
+
+      function levels(a) {
+        const result = screen(a.asset.code);
+        if (!result.buy) return [];
+        return (a.signal.execution_plan?.staggered_buy_levels || []).map(t =>
+          ({...t, price: Math.min(t.price, result.target)}));
+      }
+
       function shortAction(code, isBond) {
         if (isBond) return { text: '债基', tone: 'muted' };
         switch (code) {
-          case 'STRONG_BUY': return { text: '共振买点', tone: 'success' };
-          case 'LEFT_ACCUMULATE': return { text: '双破买点', tone: 'success' };
+          case 'WAIT_SPREAD': return { text: '未达目标', tone: 'muted' };
+          case 'REVIEW': return { text: '待复核', tone: 'warning' };
+          case 'STRONG_BUY': return { text: '共振候选', tone: 'success' };
+          case 'LEFT_ACCUMULATE': return { text: '左侧候选', tone: 'success' };
           case 'WATCH_PULLBACK': return { text: '临界', tone: 'primary' };
-          case 'SWING_TRIM': return { text: '止盈区', tone: 'error' };
+          case 'SWING_TRIM': return { text: '涨幅提醒', tone: 'error' };
           case 'AVOID_OVERBOUGHT': return { text: '超买', tone: 'error' };
           default: return { text: '持息', tone: 'muted' };
         }
@@ -611,7 +633,7 @@
         const s = DATA.summary;
         const vp = DATA.daily_viewpoint || {};
         const cgb = Number(vp.cgb_10y || s.latest_cgb_10y || 1.55);
-        const buyCount = (s.action_counts.STRONG_BUY || 0) + (s.action_counts.LEFT_ACCUMULATE || 0);
+        const buyCount = (vp.realtime_comparison || []).filter(r => screen(r.code).buy).length;
         const regimeShort = DATA.market.regime === 'RISK_OFF_DEFENSIVE' ? '避险' : (DATA.market.regime === 'RISK_ON_GROWTH' ? '进攻' : '震荡');
         const regimeTone = DATA.market.regime === 'RISK_OFF_DEFENSIVE' ? 'var(--warning)' : (DATA.market.regime === 'RISK_ON_GROWTH' ? 'var(--success)' : 'var(--muted-foreground)');
 
@@ -623,13 +645,13 @@
             <div class="text-xs font-mono num text-[var(--muted-foreground)] mt-1">10年均值 ${DATA.treasury.avg_10y_over_10yr.toFixed(2)}%</div>
           </div>
           <div class="px-5 py-4">
-            <div class="text-xs text-[var(--muted-foreground)]">红利池实时利差</div>
+            <div class="text-xs text-[var(--muted-foreground)]">权益池有效利差</div>
             <div class="text-2xl sm:text-3xl font-semibold font-mono num tracking-tight mt-1" style="color:var(--success)">+${Number(vp.avg_pool_spread || s.avg_pool_spread).toFixed(2)}<span class="text-sm font-normal ml-0.5">%</span></div>
-            <div class="text-xs font-mono num text-[var(--muted-foreground)] mt-1">池均股息 ${Number(vp.avg_pool_div_yield || s.avg_pool_div_yield).toFixed(2)}%</div>
+            <div class="text-xs font-mono num text-[var(--muted-foreground)] mt-1">原始 ${fmtPct(s.raw_avg_pool_spread)} · 有效股息 ${fmtPct(s.avg_pool_div_yield, false)}</div>
           </div>
           <button type="button" id="kpi-buy-btn" class="text-left px-5 py-4 row-hover cursor-pointer">
             <div class="text-xs text-[var(--muted-foreground)] flex items-center justify-between">
-              <span>买点区间</span>
+              <span>达标候选</span>
               <span class="text-xs" style="color:var(--success)">筛选 →</span>
             </div>
             <div class="text-2xl sm:text-3xl font-semibold font-mono num tracking-tight mt-1">${buyCount}<span class="text-sm font-normal text-[var(--muted-foreground)] ml-1">只</span></div>
@@ -648,6 +670,7 @@
           </button>
         `;
         document.getElementById('kpi-buy-btn').addEventListener('click', () => {
+          activeSectorFilter = null;
           divFilter = (divFilter === 'buy_zone') ? 'all_eq' : 'buy_zone';
           syncFilterChips();
           renderDividendTable();
@@ -657,16 +680,16 @@
         // 2. Minimal Insight Chips (Scannable 1-liners; click to inspect concise notes)
         const vps = vp.viewpoints || [];
         const buyNames = (vp.realtime_comparison || [])
-          .filter(r => r.action_code === 'STRONG_BUY' || r.action_code === 'LEFT_ACCUMULATE')
+          .filter(r => screen(r.code).buy)
           .map(r => r.name).slice(0, 4).join(' · ') || '暂无';
         const topSec = (vp.sector_comparison || [])[0];
         const overbought = (vp.realtime_comparison || []).filter(r => (r.rsi6 || 0) >= 80).map(r => `${r.name} RSI ${Math.round(r.rsi6)}`).join(' · ') || '全池无超买';
         const icbc = (DATA.bank_seesaw.banks || [])[0];
 
         const chipConfigs = [
-          { vpIdx: 2, label: '买点精选', metric: `${buyCount} 只`, line: buyNames, tone: 'success' },
-          { vpIdx: 1, label: '银行跷跷板', metric: icbc ? `${icbc.corr_60d_cyb.toFixed(2)}` : '--', line: regimeShort === '避险' ? '避险溢价期 · 持息不追高' : '风格切换 · 留意回踩', tone: 'warning' },
-          { vpIdx: 3, label: '性价比领跑', metric: topSec ? `+${topSec.avg_effective_spread.toFixed(2)}%` : '--', line: topSec ? `${topSec.sector} · 首选 ${topSec.members[0]}` : '--', tone: 'primary' },
+          { vpIdx: 2, label: '达标候选', metric: `${buyCount} 只`, line: buyNames, tone: 'success' },
+          { vpIdx: 1, label: '银行跷跷板', metric: icbc ? `${icbc.corr_60d_cyb.toFixed(2)}` : '--', line: regimeShort === '避险' ? '防御风格 · 核对相关性' : '观察相关性变化', tone: 'warning' },
+          { vpIdx: 3, label: '性价比领跑', metric: topSec ? `+${topSec.avg_effective_spread.toFixed(2)}%` : '--', line: topSec ? `${topSec.sector} · 板块均值` : '--', tone: 'primary' },
           { vpIdx: 4, label: '纪律监测', metric: s.overbought_count ? `超买 ${s.overbought_count}` : '平稳', line: overbought, tone: s.overbought_count ? 'error' : 'muted' },
         ];
         document.getElementById('insight-strip').innerHTML = chipConfigs.map((c, idx) => `
@@ -680,6 +703,10 @@
         `).join('');
         document.querySelectorAll('#insight-strip button').forEach(btn => {
           btn.addEventListener('click', () => {
+            if (btn.dataset.vpIdx === '2') {
+              divFilter = 'buy_zone'; activeSectorFilter = null;
+              syncFilterChips(); renderDividendTable(); renderSectorRail(); return;
+            }
             const item = vps[Number(btn.dataset.vpIdx)];
             if (item) openViewpointModal(item);
           });
@@ -708,9 +735,7 @@
 
       function renderDividendTable() {
         const vp = DATA.daily_viewpoint || {};
-        const cgb = Number(vp.cgb_10y || DATA.summary.latest_cgb_10y || 1.55);
-        const targetYield = cgb + targetSpreadPct;
-
+        const cgb = DATA.treasury.latest_10y;
         let items = [];
         if (divFilter === 'bond') {
           items = DATA.assets.filter(a => a.fundamental.is_bond_cash).map(a => ({
@@ -737,26 +762,25 @@
             special: false,
           }));
         } else {
-          const capMult = getCfg().special_dividend_cap_mult;
+
           const cmpRows = vp.realtime_comparison || [];
           items = cmpRows.map(r => {
             const full = assetMap[r.code];
-            const effDy = r.special_dividend_spike ? Math.min(r.live_div_yield, r.div_yield_10y_avg * capMult) : r.live_div_yield;
-            const effDps = (effDy / 100) * r.live_price;
-            const targetP = effDps > 0 ? effDps / (targetYield / 100) : null;
+            const {target: targetP, action, met} = screen(r.code);
             const gapPct = targetP ? ((targetP / r.live_price) - 1) * 100 : null;
             return {
               ...r,
               is_bond: false,
               target_price: targetP,
               gap_pct: gapPct,
-              met_target: gapPct !== null && gapPct >= 0,
+              met_target: met,
+              action_code: action,
               priority: full ? full.signal.action_priority : 50,
               special: r.special_dividend_spike,
             };
           });
 
-          if (divFilter === 'buy_zone') items = items.filter(r => r.action_code === 'STRONG_BUY' || r.action_code === 'LEFT_ACCUMULATE');
+          if (divFilter === 'buy_zone') items = items.filter(r => screen(r.code).buy);
           else if (divFilter === 'met_target') items = items.filter(r => r.met_target);
           else if (divFilter === 'below120') items = items.filter(r => r.below_ma120);
           else if (divFilter === 'beloww60') items = items.filter(r => r.below_wma60);
@@ -816,11 +840,11 @@
               <td class="py-3 px-2 text-right font-mono num">
                 ${r.is_bond ? '<span class="text-[var(--muted-foreground)]">泊车防御</span>' : `
                   <div class="flex items-baseline justify-end gap-1.5">
-                    <span class="font-semibold" style="color:${r.effective_spread >= targetSpreadPct ? 'var(--success)' : 'var(--foreground)'}">+${r.effective_spread.toFixed(2)}%</span>
+                    <span class="font-semibold" style="color:${r.met_target ? 'var(--success)' : 'var(--foreground)'}">${fmtPct(r.effective_spread)}</span>
                     <span class="text-[var(--muted-foreground)]">${r.live_div_yield.toFixed(2)}%${r.special ? '★' : ''}</span>
                   </div>
                   <div class="relative h-1.5 rounded-full bg-[var(--content)] mt-1.5 ml-auto w-24 overflow-visible">
-                    <div class="h-full rounded-full" style="width:${spBarW.toFixed(1)}%;background:${r.effective_spread >= targetSpreadPct ? 'var(--success)' : 'var(--primary)'}"></div>
+                    <div class="h-full rounded-full" style="width:${spBarW.toFixed(1)}%;background:${r.met_target ? 'var(--success)' : 'var(--primary)'}"></div>
                     <span title="10年均息利差" class="absolute -top-0.5 w-0.5 h-2.5 rounded-full" style="left:${sp10yW.toFixed(1)}%;background:var(--warning)"></span>
                   </div>
                 `}
@@ -947,12 +971,11 @@
         const a = assetMap[drawerCode];
         if (!a) return;
         const f = a.fundamental, s = a.signal, cgb = DATA.treasury.latest_10y;
-        const act = shortAction(s.action_code, f.is_bond_cash);
-        const effDy = f.effective_div_yield || f.current_div_yield || 0;
-        const targetP = (!f.is_bond_cash && effDy > 0) ? ((effDy / 100) * f.current_price) / ((cgb + targetSpreadPct) / 100) : null;
+        const act = shortAction(screen(a.asset.code).action, f.is_bond_cash);
+        const targetP = screen(a.asset.code).target;
         const sc = s.score_components || {};
         const dims = (s.honghao_resonance && s.honghao_resonance.dimensions) || [];
-        const tiers = (s.execution_plan && s.execution_plan.staggered_buy_levels) || [];
+        const tiers = levels(a);
 
         document.getElementById('drawer-content').innerHTML = `
           <!-- Header -->
@@ -974,19 +997,26 @@
               <div class="text-base font-semibold mt-0.5">¥${Number(f.current_price || 0).toFixed(2)}</div>
             </div>
             <div>
-              <div class="text-xs font-sans text-[var(--muted-foreground)]">股息率</div>
-              <div class="text-base font-semibold mt-0.5">${f.is_bond_cash ? '--' : (f.current_div_yield || 0).toFixed(2) + '%'}</div>
+              <div class="text-xs font-sans text-[var(--muted-foreground)]">有效股息率</div>
+              <div class="text-base font-semibold mt-0.5">${f.is_bond_cash ? '--' : (f.effective_div_yield ?? f.current_div_yield ?? 0).toFixed(2) + '%'}</div>
             </div>
             <div>
-              <div class="text-xs font-sans text-[var(--muted-foreground)]">股债利差</div>
-              <div class="text-base font-semibold mt-0.5" style="color:${(f.effective_spread || 0) >= targetSpreadPct ? 'var(--success)' : 'var(--foreground)'}">${f.is_bond_cash ? '--' : '+' + (f.effective_spread || 0).toFixed(2) + '%'}</div>
+              <div class="text-xs font-sans text-[var(--muted-foreground)]">有效利差</div>
+              <div class="text-base font-semibold mt-0.5" style="color:${screen(a.asset.code).met ? 'var(--success)' : 'var(--foreground)'}">${f.is_bond_cash ? '--' : fmtPct(f.effective_spread)}</div>
             </div>
             <div>
-              <div class="text-xs font-sans text-[var(--muted-foreground)]">目标买价</div>
+              <div class="text-xs font-sans text-[var(--muted-foreground)]">目标参考价</div>
               <div class="text-base font-semibold mt-0.5">${targetP ? '¥' + targetP.toFixed(2) : '--'}</div>
             </div>
           </div>
 
+          ${f.review ? `<div class="text-xs leading-5 text-[var(--muted-foreground)]">
+            原始股息 ${fmtPct(f.current_div_yield,false)} · 原始利差 ${fmtPct(f.current_spread)} · 目标利差 ${fmtPct(targetSpreadPct)}
+            <br>报价 ${f.review.dates.quote ?? '缺失'} · 日线 ${f.review.dates.daily ?? '缺失'} · 周线 ${f.review.dates.weekly ?? '缺失'}
+            <br>国债 ${f.review.dates.treasury} · 财报期 ${f.review.dates.financial ?? '暂无'}
+            ${f.review.flags.length ? `<div style="color:var(--warning)">${s.action_label} · ${f.review.flags.join('；')}</div>` : ''}
+            ${f.review.capital_note || ''}
+          </div>` : ''}
           <!-- Interactive Mini K-Line -->
           <div class="space-y-2">
             <div class="flex items-center justify-between text-xs">
@@ -1053,8 +1083,8 @@
           <!-- ATR 3-Step Visual Buy Ladder -->
           <div class="space-y-2 pt-2 border-t hairline">
             <div class="flex items-center justify-between text-xs">
-              <span class="font-medium">ATR 分批参考价</span>
-              <span class="font-mono num text-[var(--muted-foreground)]">底仓 ${s.execution_plan?.core_ratio_pct ?? 70}% · 波段 ${s.execution_plan?.swing_ratio_pct ?? 30}%</span>
+              <span class="font-medium">${tiers.length ? "ATR 分批参考价" : "未入选，暂无分批价"}</span>
+              <span class="font-mono num text-[var(--muted-foreground)]">参考底仓 ${Math.round(a.asset.core_ratio*100)}%</span>
             </div>
             <div class="grid grid-cols-3 gap-2 text-xs font-mono num">
               ${tiers.map((t, idx) => {
@@ -1161,7 +1191,7 @@
         sel.value = selectedCode;
 
         // Quick jump pills (Buy zone + Banks + ETF)
-        const picks = eq.filter(a => a.signal.action_code === 'STRONG_BUY' || a.signal.action_code === 'LEFT_ACCUMULATE' || a.asset.is_bank || a.asset.code === '510880' || a.asset.code === '000333').slice(0, 9);
+        const picks = eq.filter(a => screen(a.asset.code).buy || a.asset.is_bank || a.asset.code === '510880' || a.asset.code === '000333').slice(0, 9);
         document.getElementById('quick-picks').innerHTML = picks.map(a => `
           <button type="button" data-pick="${a.asset.code}" class="chip-btn text-xs px-2.5 py-1 rounded-full border hairline cursor-pointer" data-active="${a.asset.code === selectedCode}">${a.asset.name}</button>
         `).join('');
@@ -1184,7 +1214,7 @@
         if (!a) return;
         document.querySelectorAll('#quick-picks button').forEach(b => { b.dataset.active = String(b.dataset.pick === selectedCode); });
         const f = a.fundamental, s = a.signal;
-        const act = shortAction(s.action_code, f.is_bond_cash);
+        const act = shortAction(screen(a.asset.code).action, f.is_bond_cash);
         const chg = a.quote.change_pct || 0;
         const chgCol = chg > 0 ? 'var(--error)' : (chg < 0 ? 'var(--success)' : 'var(--muted-foreground)');
 
@@ -1197,8 +1227,8 @@
             </div>
             <div class="flex flex-wrap items-center gap-5 font-mono num text-xs">
               <div><span class="text-[var(--muted-foreground)] font-sans mr-1.5">现价</span><span class="text-lg font-semibold">¥${Number(f.current_price || 0).toFixed(2)}</span> <span style="color:${chgCol}">${fmtPct(chg)}</span></div>
-              <div><span class="text-[var(--muted-foreground)] font-sans mr-1.5">股息率</span><span class="text-sm font-semibold">${(f.current_div_yield || 0).toFixed(2)}%</span></div>
-              <div><span class="text-[var(--muted-foreground)] font-sans mr-1.5">股债利差</span><span class="text-sm font-semibold" style="color:${(f.effective_spread || 0) >= targetSpreadPct ? 'var(--success)' : 'var(--foreground)'}">+${(f.effective_spread || 0).toFixed(2)}%</span></div>
+              <div><span class="text-[var(--muted-foreground)] font-sans mr-1.5">有效股息率</span><span class="text-sm font-semibold">${(f.effective_div_yield ?? f.current_div_yield ?? 0).toFixed(2)}%</span></div>
+              <div><span class="text-[var(--muted-foreground)] font-sans mr-1.5">有效利差</span><span class="text-sm font-semibold" style="color:${screen(a.asset.code).met ? 'var(--success)' : 'var(--foreground)'}">+${(f.effective_spread || 0).toFixed(2)}%</span></div>
               <div><span class="text-[var(--muted-foreground)] font-sans mr-1.5">120日</span><span>${fmtPct(s.daily.ma?.dist_ma120_pct, true, 1)}</span></div>
               <div><span class="text-[var(--muted-foreground)] font-sans mr-1.5">60周</span><span>${fmtPct(s.weekly.ma?.dist_ma60_pct, true, 1)}</span></div>
             </div>
@@ -1258,10 +1288,10 @@
           </div>
         `;
 
-        const tiers = (s.execution_plan && s.execution_plan.staggered_buy_levels) || [];
+        const tiers = levels(a);
         document.getElementById('stock-atr-card').innerHTML = `
           <div class="flex items-center justify-between">
-            <h3 class="text-sm font-semibold">ATR 分批价位</h3>
+            <h3 class="text-sm font-semibold">${tiers.length ? "ATR 分批价位" : "未入选，暂无分批价"}</h3>
             <span class="text-xs font-mono num text-[var(--muted-foreground)]">波段门槛 ${a.asset.swing_threshold_pct}%</span>
           </div>
           <div class="space-y-2 text-xs font-mono num">
@@ -1661,8 +1691,8 @@
 
         document.getElementById('bt-kpis').innerHTML = `
           <div class="px-5 py-4">
-            <div class="text-xs text-[var(--muted-foreground)]">9年累计收益</div>
-            <div class="text-2xl sm:text-3xl font-semibold font-mono num mt-1" style="color:var(--success)">+${(m.total_return_pct || 0).toFixed(1)}%</div>
+            <div class="text-xs text-[var(--muted-foreground)]">模拟累计收益</div>
+            <div class="text-2xl sm:text-3xl font-semibold font-mono num mt-1" style="color:var(--success)">${fmtPct(m.total_return_pct,true,1)}</div>
             <div class="text-xs font-mono num text-[var(--muted-foreground)] mt-1">沪深300 ${(hs.total_return_pct || 0).toFixed(1)}%</div>
           </div>
           <div class="px-5 py-4">
@@ -1676,13 +1706,28 @@
             <div class="text-xs font-mono num text-[var(--muted-foreground)] mt-1">沪深300 ${(hs.max_drawdown_pct || 0).toFixed(1)}%</div>
           </div>
           <div class="px-5 py-4">
-            <div class="text-xs text-[var(--muted-foreground)]">实收税后股息</div>
+            <div class="text-xs text-[var(--muted-foreground)]">股息减已扣税</div>
             <div class="text-2xl sm:text-3xl font-semibold font-mono num mt-1">¥${(divSum / 10000).toFixed(1)}<span class="text-sm font-normal text-[var(--muted-foreground)] ml-0.5">万</span></div>
-            <div class="text-xs font-mono num text-[var(--muted-foreground)] mt-1">100万起投 · 含FIFO税</div>
+            <div class="text-xs font-mono num text-[var(--muted-foreground)] mt-1">按卖出批次补扣税</div>
           </div>
         `;
         document.getElementById('bt-div-summary').textContent = `合计 ¥${(divSum / 10000).toFixed(1)} 万`;
 
+        const ts = bt.trading_stats;
+        document.getElementById('bt-kpis').style.display = bt.available ? '' : 'none';
+        document.getElementById('bt-review').innerHTML = bt.available && bt.metrics.matched_cash ? `
+          <div class="font-semibold text-sm">固定池代理回测 · ${bt.period}</div>
+          <div class="text-[var(--muted-foreground)]">${bt.universe.length} 只事后选定标的 · ${bt.method} 未验证页面评分或当前配置。</div>
+          <table class="w-full text-right font-mono my-2"><thead><tr><th class="text-left">对照</th><th>年化</th><th>最大回撤</th><th>夏普</th></tr></thead>
+          <tbody>${[['strategy','机动策略'],['buy_hold','持有复投'],['static_cash','固定平均现金'],['matched_cash','逐日匹配现金'],['core_only','关闭机动仓']].map(([key,label]) => {
+            const v = bt.metrics[key];
+            return `<tr><td class="text-left">${label}</td><td>${fmtPct(v.cagr_pct)}</td><td>${fmtPct(v.max_drawdown_pct)}</td><td>${v.sharpe_ratio}</td></tr>`;
+          }).join('')}</tbody></table>
+          <div>平均现金 ${ts.avg_cash_pct}% · 机动资金 ${ts.avg_swing_pct}% · 最差日 ${m.worst_day_pct}% · 最长未创新高 ${m.underwater_days} 个交易日</div>
+          <div>仅止盈退出 · 已平仓 ${ts.swing_closed_trades} 次，条件胜率 ${fmtPct(ts.swing_win_rate_pct,false,1)}，存在选择偏差。</div>
+          <div>未平仓 ${ts.open_positions.length} 只，含息亏损 ${ts.open_loss_count} 只（¥${ts.open_loss_rmb.toLocaleString()}），最长持有 ${ts.max_open_days} 天。</div>
+          <div class="text-[var(--muted-foreground)]">现金匹配对照只用于归因，忽略匹配调仓摩擦。差异还含个股选择与复投路径。沪深300为价格指数。</div>
+        ` : (bt.error || '本次没有完整回测，请刷新后查看。');
         drawBacktestEquity(-1);
         drawAnnualDividends();
         renderPlanAllocator();
@@ -1783,12 +1828,18 @@
 
         document.getElementById('alloc-cap-val').textContent = `${allocCapitalWan} 万`;
         document.getElementById('plan-summary-bar').innerHTML = `
-          <span class="font-mono num">预期股息率 <strong style="color:var(--success)">${plan.expected_portfolio_yield_pct.toFixed(2)}%</strong></span>
-          <span class="font-mono num">预估年息 <strong>¥${Math.round(estDiv).toLocaleString()}</strong></span>
-          <span class="font-mono num text-[var(--muted-foreground)]">约合月现金流 ¥${Math.round(estDiv / 12).toLocaleString()}</span>
+          <span class="font-mono num">静态收益率 <strong style="color:var(--success)">${plan.expected_portfolio_yield_pct.toFixed(2)}%</strong></span>
+          <span class="font-mono num">折算年收入 <strong>¥${Math.round(estDiv).toLocaleString()}</strong></span>
+          <span class="font-mono num text-[var(--muted-foreground)]">折算月均 ¥${Math.round(estDiv / 12).toLocaleString()}</span>
         `;
 
+        const risk = plan.risk;
         document.getElementById('plan-holdings-table').innerHTML = `
+          ${risk ? `<div class="text-xs leading-5 py-2 text-[var(--muted-foreground)]">
+            静态示例 · 含债基及宽基估算，未按此方案回测。与固定回测池重叠 ${fmtPct(risk.backtest_overlap_pct,false)} · 权重等效 ${risk.effective_names} 只（ETF 未穿透）。
+            <br>金融 ${risk.groups['金融'] ?? 0}% · 能源 ${risk.groups['能源'] ?? 0}% · 覆盖组合 ${risk.covered_pct}% 的权益部分，60 / 250 日平均相关 ${risk.mean_corr_60 ?? '--'} / ${risk.mean_corr_250 ?? '--'}，近 250 日最差 5% 交易日均值 ${fmtPct(risk.es95_pct)}。
+            <br>待复核标的仅展示原权重，暂停新增。相关性不能证明资金拥挤或稳定对冲。
+          </div>` : ''}
           <table class="w-full text-xs border-collapse min-w-[580px]">
             <thead>
               <tr class="border-b hairline text-[var(--muted-foreground)] text-right">
@@ -1797,13 +1848,13 @@
                 <th class="py-2 px-2 font-medium">配置金额</th>
                 <th class="py-2 px-2 font-medium">免税底仓</th>
                 <th class="py-2 px-2 font-medium">波段仓</th>
-                <th class="py-2 px-2 font-medium">股息 / 利差</th>
+                <th class="py-2 px-2 font-medium">有效股息 / 利差</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-[var(--border)] font-mono num text-right">
               ${(plan.holdings || []).map(h => `
                 <tr data-code="${h.code}" class="row-hover cursor-pointer">
-                  <td class="py-2.5 px-2 text-left font-sans"><span class="font-medium">${h.name}</span> <span class="font-mono text-[var(--muted-foreground)] ml-1">${h.code}</span></td>
+                  <td class="py-2.5 px-2 text-left font-sans"><span class="font-medium">${h.name}${assetMap[h.code]?.fundamental.review?.flags.length ? ' · 待复核' : ''}</span> <span class="font-mono text-[var(--muted-foreground)] ml-1">${h.code}</span></td>
                   <td class="py-2.5 px-2">${h.weight_pct.toFixed(1)}%</td>
                   <td class="py-2.5 px-2 font-medium">¥${Math.round(h.amount_rmb * scale).toLocaleString()}</td>
                   <td class="py-2.5 px-2 text-[var(--muted-foreground)]">¥${Math.round(h.core_amount_rmb * scale).toLocaleString()}</td>
@@ -1842,13 +1893,13 @@
 
         document.getElementById('tax-result-box').innerHTML = `
           <div class="flex items-center justify-between">
-            <span class="font-medium">${ok ? '满足波段做差价门槛' : '空间不足 · 建议继续吃息'}</span>
-            <span class="px-2 py-0.5 rounded-full font-mono num" style="${pillStyle(ok ? 'success' : 'warning')}">${ok ? '可减机动仓' : '不动'}</span>
+            <span class="font-medium">${ok ? '满足波段做差价门槛' : '未达到设定空间'}</span>
+            <span class="px-2 py-0.5 rounded-full font-mono num" style="${pillStyle(ok ? 'success' : 'warning')}">${ok ? '达到门槛' : '不动'}</span>
           </div>
           <div class="grid grid-cols-3 gap-2 pt-1 font-mono num text-center">
             <div><div class="font-sans text-[var(--muted-foreground)]">红利税</div><div class="font-semibold mt-0.5">${taxRate}%</div></div>
             <div><div class="font-sans text-[var(--muted-foreground)]">税负拖累</div><div class="font-semibold mt-0.5">-${taxDrag.toFixed(2)}%</div></div>
-            <div><div class="font-sans text-[var(--muted-foreground)]">净波段收益</div><div class="font-semibold mt-0.5" style="color:var(--success)">+${netGain.toFixed(2)}%</div></div>
+            <div><div class="font-sans text-[var(--muted-foreground)]">净波段收益</div><div class="font-semibold mt-0.5" style="color:var(--success)">${fmtPct(netGain)}</div></div>
           </div>
         `;
       }
@@ -1931,7 +1982,7 @@
         const matches = DATA.assets.filter(a => !kw || a.asset.name.toLowerCase().includes(kw) || a.asset.code.includes(kw) || a.asset.sector.toLowerCase().includes(kw)).slice(0, 10);
         document.getElementById('cmd-results').innerHTML = matches.map(a => {
           const f = a.fundamental;
-          const act = shortAction(a.signal.action_code, f.is_bond_cash);
+          const act = shortAction(screen(a.asset.code).action, f.is_bond_cash);
           return `
             <button type="button" data-code="${a.asset.code}" class="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-xs row-hover text-left cursor-pointer">
               <div>
@@ -1939,7 +1990,7 @@
                 <span class="font-mono text-[var(--muted-foreground)] ml-1.5">${a.asset.code} · ${a.asset.sector}</span>
               </div>
               <div class="flex items-center gap-2 font-mono num">
-                <span>${f.is_bond_cash ? '债基' : '+' + (f.effective_spread || 0).toFixed(2) + '%'}</span>
+                <span>${f.is_bond_cash ? '债基' : fmtPct(f.effective_spread)}</span>
                 <span class="px-1.5 py-0.5 rounded-full" style="${pillStyle(act.tone)}">${act.text}</span>
               </div>
             </button>
@@ -1990,8 +2041,7 @@
         const cgb = Number((DATA.daily_viewpoint && DATA.daily_viewpoint.cgb_10y) || DATA.summary.latest_cgb_10y || 1.55);
         document.getElementById('target-spread-val').textContent = `+${v.toFixed(2)}%`;
         document.getElementById('target-yield-val').textContent = `≥ ${(cgb + v).toFixed(2)}%`;
-        renderDividendTable();
-        renderSectorRail();
+        renderDividendView();
         if (drawerCode) renderDrawer();
       }
       document.getElementById('target-spread-slider').addEventListener('input', e => setTargetSpread(parseFloat(e.target.value) || 3.0));
@@ -2159,7 +2209,7 @@
       // Boot
       renderHeader();
       initStockSelectors();
-      renderDividendView();
+      setTargetSpread(targetSpreadPct);
     })();
   </script>
 </body>

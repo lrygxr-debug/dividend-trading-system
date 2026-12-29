@@ -56,7 +56,7 @@ def compute_historical_dividend_yield_series(
     tdf["date_dt"] = pd.to_datetime(tdf["date"])
     tdf = tdf.sort_values("date_dt")
     merged = pd.merge_asof(df, tdf[["date_dt", "yield_10y"]], on="date_dt", direction="backward")
-    merged["yield_10y"] = merged["yield_10y"].bfill()
+    # 首个国债观测日前保持缺失，严禁用未来收益率倒填。
 
     if div_df is None or div_df.empty:
         merged["ttm_dps"] = 0.0
@@ -209,6 +209,8 @@ def analyze_fundamental_and_spread(
             "current_cgb_10y": round(latest_cgb_10y, 4),
             "cgb_10y_avg": round(cgb_10y_avg, 4),
             "current_spread": 0.0,
+            "effective_spread": 0.0,
+            "effective_div_yield": round(latest_cgb_10y if "国债" in asset.name else (ann_ret_1y or 1.6), 2),
             "spread_10y_avg_vs_now_cgb": None,
             "spread_10y_hist_avg": None,
             "spread_10y_percentile": None,
@@ -330,6 +332,9 @@ def analyze_fundamental_and_spread(
     # [经验值·待验证] 若含一次性高额特别分红，按 cap_mult × 十年均息封顶，防单年异常值干扰排位
     eff_div_yield = min(cur_div_yield, div_yield_10y_avg * cap_mult) if special_dividend_spike else cur_div_yield
     eff_cur_spread = eff_div_yield - latest_cgb_10y
+    # 用修正值定位历史原始分布，避免异常股息重复抬升当前分与分位分。
+    if len(valid_s10) > 10:
+        spread_pct = float((valid_s10["spread"] <= eff_cur_spread).mean() * 100.0)
 
     # 1) 股债利差核心分 spread_score（0–100，[经验值·待验证] 线性映射区间 [0.5%, 4.5%]，子权重 38/32/18/7/5）
     sp_cur = float(np.clip((eff_cur_spread - 0.5) / 4.0 * 38.0, 0.0, 38.0))          # 当前股债利差（38分）
@@ -345,12 +350,12 @@ def analyze_fundamental_and_spread(
     if asset.asset_type == "dividend_etf":
         q_roe_fcf = 34.0
     elif asset.is_financial:
-        r_s = float(np.clip(((roe_5y_avg or 9.0) - 5.0) / 10.0 * 28.0, 8.0, 28.0))
+        r_s = float(np.clip(((roe_5y_avg if roe_5y_avg is not None else 9.0) - 5.0) / 10.0 * 28.0, 8.0, 28.0))
         pb_val = quote.get("pb") or 0.9
         pb_b = 12.0 if pb_val <= 1.0 else (9.0 if pb_val <= 1.4 else 6.0)
         q_roe_fcf = round(r_s + pb_b, 1)
     else:
-        r_s = float(np.clip(((roe_5y_avg or 8.0) - 4.0) / 14.0 * 23.0, 4.0, 23.0))
+        r_s = float(np.clip(((roe_5y_avg if roe_5y_avg is not None else 8.0) - 4.0) / 14.0 * 23.0, 4.0, 23.0))
         if fcf_to_np_5y_avg is None:
             fcf_s = 10.0
         elif fcf_to_np_5y_avg >= 1.0:
@@ -441,6 +446,8 @@ def analyze_fundamental_and_spread(
         "ttm_dps": round(cur_ttm_dps, 4),
         "current_div_yield": round(cur_div_yield, 2),
         "effective_div_yield": round(eff_div_yield, 2),
+        "effective_dps": round(eff_div_yield * live_p / 100, 8),
+        "screen_spread": round(eff_cur_spread, 8),
         "div_yield_5y_avg": round(div_yield_5y_avg, 2),
         "div_yield_10y_avg": round(div_yield_10y_avg, 2),
         "div_yield_10y_std": round(div_yield_10y_std, 2),

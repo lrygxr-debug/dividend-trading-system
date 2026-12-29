@@ -15,3 +15,4 @@ output/system_report.json
 data_cache/*
 !data_cache/snapshots/
 !data_cache/snapshots/*.json
+output/strategy_audit.json

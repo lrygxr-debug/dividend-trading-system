@@ -1,0 +1,727 @@
+{
+  "period": "2018-01-02 ~ 2026-12-29",
+  "cache_sha256": "156b227cddeba9f3b1049be6cc44f0e3e0abaa08ac81d93594096157b23be54e",
+  "summary": {
+    "total_pool_count": 23,
+    "equity_count": 19,
+    "bond_cash_count": 4,
+    "latest_cgb_10y": 1.5313,
+    "raw_avg_pool_div_yield": 4.59,
+    "raw_avg_pool_spread": 3.06,
+    "review_count": 5,
+    "avg_pool_div_yield": 4.15,
+    "avg_pool_spread": 2.62,
+    "top_spread_stock": "华润江中 (+4.54%)",
+    "below_ma120_count": 2,
+    "below_wma60_count": 5,
+    "oversold_count": 0,
+    "overbought_count": 1,
+    "action_counts": {
+      "HOLD_DIVIDEND": 11,
+      "STRONG_BUY": 1,
+      "REVIEW": 5,
+      "AVOID_OVERBOUGHT": 1,
+      "LEFT_ACCUMULATE": 1
+    }
+  },
+  "metrics": {
+    "strategy": {
+      "worst_day_pct": -5.62,
+      "underwater_days": 676,
+      "total_return_pct": 116.83,
+      "cagr_pct": 8.99,
+      "max_drawdown_pct": -21.24,
+      "ann_volatility_pct": 14.66,
+      "sharpe_ratio": 0.5,
+      "calmar_ratio": 0.42,
+      "final_equity": 2168307.84
+    },
+    "buy_hold": {
+      "worst_day_pct": -6.22,
+      "underwater_days": 676,
+      "total_return_pct": 114.2,
+      "cagr_pct": 8.84,
+      "max_drawdown_pct": -24.37,
+      "ann_volatility_pct": 16.54,
+      "sharpe_ratio": 0.45,
+      "calmar_ratio": 0.36,
+      "final_equity": 2141977.27
+    },
+    "core_only": {
+      "worst_day_pct": -4.98,
+      "underwater_days": 676,
+      "total_return_pct": 101.55,
+      "cagr_pct": 8.11,
+      "max_drawdown_pct": -20.44,
+      "ann_volatility_pct": 13.61,
+      "sharpe_ratio": 0.47,
+      "calmar_ratio": 0.4,
+      "final_equity": 2015497.29
+    },
+    "static_cash": {
+      "worst_day_pct": -5.82,
+      "underwater_days": 674,
+      "total_return_pct": 108.01,
+      "cagr_pct": 8.49,
+      "max_drawdown_pct": -22.78,
+      "ann_volatility_pct": 15.47,
+      "sharpe_ratio": 0.45,
+      "calmar_ratio": 0.37,
+      "final_equity": 2080117.28
+    },
+    "matched_cash": {
+      "worst_day_pct": -5.94,
+      "underwater_days": 668,
+      "total_return_pct": 109.16,
+      "cagr_pct": 8.56,
+      "max_drawdown_pct": -22.65,
+      "ann_volatility_pct": 15.54,
+      "sharpe_ratio": 0.46,
+      "calmar_ratio": 0.38,
+      "final_equity": 2091638.39
+    },
+    "hs300": {
+      "worst_day_pct": -7.88,
+      "underwater_days": 1424,
+      "total_return_pct": -4.29,
+      "cagr_pct": -0.49,
+      "max_drawdown_pct": -45.6,
+      "ann_volatility_pct": 19.25,
+      "sharpe_ratio": -0.07,
+      "calmar_ratio": -0.01,
+      "final_equity": 957090.08
+    },
+    "dividend_etf": {
+      "worst_day_pct": -9.34,
+      "underwater_days": 786,
+      "total_return_pct": 66.13,
+      "cagr_pct": 5.81,
+      "max_drawdown_pct": -23.4,
+      "ann_volatility_pct": 16.54,
+      "sharpe_ratio": 0.28,
+      "calmar_ratio": 0.25,
+      "final_equity": 1661307.45
+    }
+  },
+  "annual": [
+    {
+      "year": "2018",
+      "strategy": -9.94,
+      "buy_hold": -12.48,
+      "core_only": -9.15,
+      "static_cash": -11.46,
+      "matched_cash": -12.4,
+      "hs300": -26.34,
+      "dividend_etf": -14.0
+    },
+    {
+      "year": "2019",
+      "strategy": 18.17,
+      "buy_hold": 21.44,
+      "core_only": 18.1,
+      "static_cash": 20.21,
+      "matched_cash": 20.51,
+      "hs300": 36.07,
+      "dividend_etf": 16.49
+    },
+    {
+      "year": "2020",
+      "strategy": 3.79,
+      "buy_hold": 6.44,
+      "core_only": 3.67,
+      "static_cash": 6.27,
+      "matched_cash": 6.23,
+      "hs300": 27.21,
+      "dividend_etf": -0.56
+    },
+    {
+      "year": "2021",
+      "strategy": 4.97,
+      "buy_hold": 2.44,
+      "core_only": 3.65,
+      "static_cash": 2.52,
+      "matched_cash": 2.52,
+      "hs300": -5.2,
+      "dividend_etf": 10.68
+    },
+    {
+      "year": "2022",
+      "strategy": -1.31,
+      "buy_hold": -0.99,
+      "core_only": 0.45,
+      "static_cash": -0.68,
+      "matched_cash": -0.76,
+      "hs300": -21.63,
+      "dividend_etf": 2.57
+    },
+    {
+      "year": "2023",
+      "strategy": 13.57,
+      "buy_hold": 13.04,
+      "core_only": 11.53,
+      "static_cash": 12.37,
+      "matched_cash": 12.55,
+      "hs300": -11.38,
+      "dividend_etf": 7.44
+    },
+    {
+      "year": "2024",
+      "strategy": 32.28,
+      "buy_hold": 34.14,
+      "core_only": 30.23,
+      "static_cash": 31.89,
+      "matched_cash": 32.37,
+      "hs300": 14.68,
+      "dividend_etf": 19.73
+    },
+    {
+      "year": "2025",
+      "strategy": 6.58,
+      "buy_hold": 5.69,
+      "core_only": 4.31,
+      "static_cash": 5.45,
+      "matched_cash": 6.09,
+      "hs300": 17.66,
+      "dividend_etf": -0.56
+    },
+    {
+      "year": "2026",
+      "strategy": 18.34,
+      "buy_hold": 16.5,
+      "core_only": 14.87,
+      "static_cash": 15.55,
+      "matched_cash": 16.01,
+      "hs300": -15.51,
+      "dividend_etf": 14.84
+    }
+  ],
+  "positions": {
+    "total_trades": 55,
+    "swing_closed_trades": 18,
+    "swing_win_rate_pct": 100.0,
+    "closed_pnl_rmb": 315418.59,
+    "open_positions": [
+      {
+        "code": "600036",
+        "days": 455,
+        "value": 74869.88,
+        "pnl": 10215.49
+      },
+      {
+        "code": "600900",
+        "days": 658,
+        "value": 74007.44,
+        "pnl": 13613.93
+      },
+      {
+        "code": "601857",
+        "days": 214,
+        "value": 86693.78,
+        "pnl": 16981.82
+      },
+      {
+        "code": "600028",
+        "days": 245,
+        "value": 82473.94,
+        "pnl": 9982.67
+      },
+      {
+        "code": "601318",
+        "days": 288,
+        "value": 69292.66,
+        "pnl": -3951.55
+      },
+      {
+        "code": "601006",
+        "days": 2966,
+        "value": 64284.7,
+        "pnl": 91.82
+      }
+    ],
+    "open_loss_count": 1,
+    "open_pnl_rmb": 46934.18,
+    "open_loss_rmb": -3951.55,
+    "max_open_days": 2966,
+    "avg_cash_pct": 6.44,
+    "avg_swing_pct": 18.87,
+    "total_net_dividend_rmb": 515740.15,
+    "total_div_tax_paid_rmb": 0.0,
+    "blocked_orders": 0,
+    "traded_rmb": 3562118.8
+  },
+  "sensitivity": {
+    "block_20_excess_pp": [
+      [
+        -1.386,
+        -0.787
+      ],
+      [
+        0.153,
+        0.414
+      ],
+      [
+        1.653,
+        1.642
+      ]
+    ],
+    "block_60_excess_pp": [
+      [
+        -1.367,
+        -0.568
+      ],
+      [
+        0.168,
+        0.42
+      ],
+      [
+        1.545,
+        1.496
+      ]
+    ],
+    "initial_core_ratio=0.65": {
+      "worst_day_pct": -5.26,
+      "underwater_days": 680,
+      "total_return_pct": 119.88,
+      "cagr_pct": 9.16,
+      "max_drawdown_pct": -20.88,
+      "ann_volatility_pct": 14.38,
+      "sharpe_ratio": 0.52,
+      "calmar_ratio": 0.44,
+      "final_equity": 2198794.15
+    },
+    "initial_core_ratio=0.85": {
+      "worst_day_pct": -6.0,
+      "underwater_days": 676,
+      "total_return_pct": 124.27,
+      "cagr_pct": 9.4,
+      "max_drawdown_pct": -21.6,
+      "ann_volatility_pct": 15.22,
+      "sharpe_ratio": 0.51,
+      "calmar_ratio": 0.44,
+      "final_equity": 2242705.41
+    },
+    "entry_spread_min=1.7": {
+      "worst_day_pct": -5.62,
+      "underwater_days": 676,
+      "total_return_pct": 117.73,
+      "cagr_pct": 9.04,
+      "max_drawdown_pct": -21.24,
+      "ann_volatility_pct": 14.67,
+      "sharpe_ratio": 0.5,
+      "calmar_ratio": 0.43,
+      "final_equity": 2177290.55
+    },
+    "entry_spread_min=2.7": {
+      "worst_day_pct": -5.57,
+      "underwater_days": 676,
+      "total_return_pct": 122.79,
+      "cagr_pct": 9.32,
+      "max_drawdown_pct": -21.4,
+      "ann_volatility_pct": 14.68,
+      "sharpe_ratio": 0.52,
+      "calmar_ratio": 0.44,
+      "final_equity": 2227909.42
+    },
+    "rebalance_interval_days=4": {
+      "worst_day_pct": -5.65,
+      "underwater_days": 680,
+      "total_return_pct": 114.75,
+      "cagr_pct": 8.88,
+      "max_drawdown_pct": -21.61,
+      "ann_volatility_pct": 14.79,
+      "sharpe_ratio": 0.49,
+      "calmar_ratio": 0.41,
+      "final_equity": 2147533.52
+    },
+    "rebalance_interval_days=6": {
+      "worst_day_pct": -5.57,
+      "underwater_days": 680,
+      "total_return_pct": 114.31,
+      "cagr_pct": 8.85,
+      "max_drawdown_pct": -21.2,
+      "ann_volatility_pct": 14.69,
+      "sharpe_ratio": 0.49,
+      "calmar_ratio": 0.42,
+      "final_equity": 2143088.89
+    },
+    "adx=20": {
+      "worst_day_pct": -5.39,
+      "underwater_days": 676,
+      "total_return_pct": 122.77,
+      "cagr_pct": 9.32,
+      "max_drawdown_pct": -21.01,
+      "ann_volatility_pct": 14.5,
+      "sharpe_ratio": 0.53,
+      "calmar_ratio": 0.44,
+      "final_equity": 2227708.56
+    },
+    "adx=30": {
+      "worst_day_pct": -5.62,
+      "underwater_days": 676,
+      "total_return_pct": 116.89,
+      "cagr_pct": 9.0,
+      "max_drawdown_pct": -21.24,
+      "ann_volatility_pct": 14.66,
+      "sharpe_ratio": 0.5,
+      "calmar_ratio": 0.42,
+      "final_equity": 2168919.15
+    },
+    "rsi=15": {
+      "worst_day_pct": -5.72,
+      "underwater_days": 668,
+      "total_return_pct": 128.64,
+      "cagr_pct": 9.64,
+      "max_drawdown_pct": -20.66,
+      "ann_volatility_pct": 14.7,
+      "sharpe_ratio": 0.54,
+      "calmar_ratio": 0.47,
+      "final_equity": 2286440.61
+    },
+    "rsi=25": {
+      "worst_day_pct": -5.63,
+      "underwater_days": 676,
+      "total_return_pct": 120.4,
+      "cagr_pct": 9.19,
+      "max_drawdown_pct": -21.24,
+      "ann_volatility_pct": 14.77,
+      "sharpe_ratio": 0.51,
+      "calmar_ratio": 0.43,
+      "final_equity": 2204035.03
+    },
+    "zero_cash_interest": {
+      "worst_day_pct": -5.62,
+      "underwater_days": 680,
+      "total_return_pct": 115.09,
+      "cagr_pct": 8.89,
+      "max_drawdown_pct": -21.36,
+      "ann_volatility_pct": 14.68,
+      "sharpe_ratio": 0.49,
+      "calmar_ratio": 0.42,
+      "final_equity": 2150923.52
+    },
+    "strategy_10bp": {
+      "worst_day_pct": -5.62,
+      "underwater_days": 676,
+      "total_return_pct": 117.15,
+      "cagr_pct": 9.01,
+      "max_drawdown_pct": -21.25,
+      "ann_volatility_pct": 14.82,
+      "sharpe_ratio": 0.5,
+      "calmar_ratio": 0.42,
+      "final_equity": 2171475.17
+    },
+    "passive_10bp": {
+      "worst_day_pct": -6.22,
+      "underwater_days": 676,
+      "total_return_pct": 113.89,
+      "cagr_pct": 8.83,
+      "max_drawdown_pct": -24.37,
+      "ann_volatility_pct": 16.54,
+      "sharpe_ratio": 0.45,
+      "calmar_ratio": 0.36,
+      "final_equity": 2138911.31
+    }
+  },
+  "restarts": {
+    "2021-01-01": {
+      "strategy": {
+        "worst_day_pct": -6.04,
+        "underwater_days": 192,
+        "total_return_pct": 107.65,
+        "cagr_pct": 12.99,
+        "max_drawdown_pct": -15.47,
+        "ann_volatility_pct": 15.16,
+        "sharpe_ratio": 0.76,
+        "calmar_ratio": 0.84,
+        "final_equity": 2076480.58
+      },
+      "buy_hold": {
+        "worst_day_pct": -5.93,
+        "underwater_days": 184,
+        "total_return_pct": 114.33,
+        "cagr_pct": 13.59,
+        "max_drawdown_pct": -18.1,
+        "ann_volatility_pct": 16.87,
+        "sharpe_ratio": 0.73,
+        "calmar_ratio": 0.75,
+        "final_equity": 2143299.05
+      },
+      "core_only": {
+        "worst_day_pct": -5.18,
+        "underwater_days": 192,
+        "total_return_pct": 90.11,
+        "cagr_pct": 11.34,
+        "max_drawdown_pct": -18.3,
+        "ann_volatility_pct": 14.49,
+        "sharpe_ratio": 0.68,
+        "calmar_ratio": 0.62,
+        "final_equity": 1901131.73
+      },
+      "static_cash": {
+        "worst_day_pct": -5.55,
+        "underwater_days": 178,
+        "total_return_pct": 106.64,
+        "cagr_pct": 12.9,
+        "max_drawdown_pct": -16.99,
+        "ann_volatility_pct": 15.78,
+        "sharpe_ratio": 0.73,
+        "calmar_ratio": 0.76,
+        "final_equity": 2066358.43
+      },
+      "matched_cash": {
+        "worst_day_pct": -5.68,
+        "underwater_days": 184,
+        "total_return_pct": 107.47,
+        "cagr_pct": 12.98,
+        "max_drawdown_pct": -17.05,
+        "ann_volatility_pct": 15.82,
+        "sharpe_ratio": 0.73,
+        "calmar_ratio": 0.76,
+        "final_equity": 2074704.28
+      },
+      "hs300": {
+        "worst_day_pct": -7.05,
+        "underwater_days": 1424,
+        "total_return_pct": -25.74,
+        "cagr_pct": -4.85,
+        "max_drawdown_pct": -45.6,
+        "ann_volatility_pct": 18.07,
+        "sharpe_ratio": -0.33,
+        "calmar_ratio": -0.11,
+        "final_equity": 742638.18
+      },
+      "dividend_etf": {
+        "worst_day_pct": -7.52,
+        "underwater_days": 394,
+        "total_return_pct": 66.73,
+        "cagr_pct": 8.92,
+        "max_drawdown_pct": -19.67,
+        "ann_volatility_pct": 15.98,
+        "sharpe_ratio": 0.49,
+        "calmar_ratio": 0.45,
+        "final_equity": 1667251.43
+      }
+    },
+    "2023-01-01": {
+      "strategy": {
+        "worst_day_pct": -6.04,
+        "underwater_days": 192,
+        "total_return_pct": 89.44,
+        "cagr_pct": 17.38,
+        "max_drawdown_pct": -15.97,
+        "ann_volatility_pct": 15.14,
+        "sharpe_ratio": 1.04,
+        "calmar_ratio": 1.09,
+        "final_equity": 1894365.82
+      },
+      "buy_hold": {
+        "worst_day_pct": -6.1,
+        "underwater_days": 179,
+        "total_return_pct": 89.78,
+        "cagr_pct": 17.44,
+        "max_drawdown_pct": -16.25,
+        "ann_volatility_pct": 15.61,
+        "sharpe_ratio": 1.01,
+        "calmar_ratio": 1.07,
+        "final_equity": 1897833.08
+      },
+      "core_only": {
+        "worst_day_pct": -5.53,
+        "underwater_days": 192,
+        "total_return_pct": 80.74,
+        "cagr_pct": 16.01,
+        "max_drawdown_pct": -16.46,
+        "ann_volatility_pct": 14.57,
+        "sharpe_ratio": 0.99,
+        "calmar_ratio": 0.97,
+        "final_equity": 1807359.17
+      },
+      "static_cash": {
+        "worst_day_pct": -5.76,
+        "underwater_days": 179,
+        "total_return_pct": 84.21,
+        "cagr_pct": 16.56,
+        "max_drawdown_pct": -15.37,
+        "ann_volatility_pct": 14.73,
+        "sharpe_ratio": 1.01,
+        "calmar_ratio": 1.08,
+        "final_equity": 1842076.61
+      },
+      "matched_cash": {
+        "worst_day_pct": -5.85,
+        "underwater_days": 179,
+        "total_return_pct": 84.33,
+        "cagr_pct": 16.58,
+        "max_drawdown_pct": -15.4,
+        "ann_volatility_pct": 14.77,
+        "sharpe_ratio": 1.01,
+        "calmar_ratio": 1.08,
+        "final_equity": 1843302.57
+      },
+      "hs300": {
+        "worst_day_pct": -7.05,
+        "underwater_days": 408,
+        "total_return_pct": 0.62,
+        "cagr_pct": 0.16,
+        "max_drawdown_pct": -24.8,
+        "ann_volatility_pct": 17.31,
+        "sharpe_ratio": -0.03,
+        "calmar_ratio": 0.01,
+        "final_equity": 1006201.29
+      },
+      "dividend_etf": {
+        "worst_day_pct": -7.52,
+        "underwater_days": 190,
+        "total_return_pct": 46.81,
+        "cagr_pct": 10.11,
+        "max_drawdown_pct": -14.06,
+        "ann_volatility_pct": 14.98,
+        "sharpe_ratio": 0.6,
+        "calmar_ratio": 0.72,
+        "final_equity": 1468106.75
+      }
+    }
+  },
+  "diagnostics": {
+    "median_spearman": {
+      "rsi6": {
+        "rsi6": 1.0,
+        "rsi14": 0.898,
+        "bb_pct_b": 0.948,
+        "macd_relative": 0.515
+      },
+      "rsi14": {
+        "rsi6": 0.898,
+        "rsi14": 1.0,
+        "bb_pct_b": 0.923,
+        "macd_relative": 0.82
+      },
+      "bb_pct_b": {
+        "rsi6": 0.948,
+        "rsi14": 0.923,
+        "bb_pct_b": 1.0,
+        "macd_relative": 0.604
+      },
+      "macd_relative": {
+        "rsi6": 0.515,
+        "rsi14": 0.82,
+        "bb_pct_b": 0.604,
+        "macd_relative": 1.0
+      }
+    },
+    "weights": {
+      "spread-0.05": {
+        "rank_corr": 0.9978,
+        "top5_common": 5
+      },
+      "spread+0.05": {
+        "rank_corr": 0.9825,
+        "top5_common": 5
+      },
+      "quality-0.05": {
+        "rank_corr": 0.993,
+        "top5_common": 5
+      },
+      "quality+0.05": {
+        "rank_corr": 0.9825,
+        "top5_common": 5
+      },
+      "tech-0.05": {
+        "rank_corr": 0.9789,
+        "top5_common": 5
+      },
+      "tech+0.05": {
+        "rank_corr": 0.9912,
+        "top5_common": 5
+      },
+      "seesaw-0.05": {
+        "rank_corr": 0.9895,
+        "top5_common": 5
+      },
+      "seesaw+0.05": {
+        "rank_corr": 1.0,
+        "top5_common": 5
+      }
+    },
+    "bank_corr": {
+      "601398": {
+        "negative_share_pct": 59.19,
+        "range": [
+          -0.715,
+          0.673
+        ]
+      },
+      "600036": {
+        "negative_share_pct": 16.87,
+        "range": [
+          -0.684,
+          0.704
+        ]
+      }
+    }
+  },
+  "plans": {
+    "A_pure_dividend": {
+      "groups": {
+        "红利指数": 25.0,
+        "交运铁路": 10.51,
+        "金融": 18.98,
+        "家电消费": 8.0,
+        "通信运营商": 7.4,
+        "能源": 13.95,
+        "医药消费": 6.17,
+        "货币基金": 5.0,
+        "利率债": 5.0
+      },
+      "backtest_overlap_pct": 69.31,
+      "effective_names": 8.2,
+      "covered_pct": 90.01,
+      "mean_corr_60": 0.337,
+      "mean_corr_250": 0.316,
+      "worst_day_pct": -2.24,
+      "es95_pct": -1.84
+    },
+    "B_dividend_plus_index": {
+      "groups": {
+        "宽基指数": 25.0,
+        "红利指数": 20.0,
+        "交运铁路": 8.11,
+        "金融": 14.66,
+        "家电消费": 6.0,
+        "通信运营商": 5.71,
+        "能源": 10.76,
+        "医药消费": 4.76,
+        "货币基金": 2.5,
+        "利率债": 2.5
+      },
+      "backtest_overlap_pct": 54.03,
+      "effective_names": 7.35,
+      "covered_pct": 70.0,
+      "mean_corr_60": 0.337,
+      "mean_corr_250": 0.316,
+      "worst_day_pct": -2.26,
+      "es95_pct": -1.84
+    },
+    "C_balanced_dynamic": {
+      "groups": {
+        "宽基指数": 20.0,
+        "货币基金": 15.0,
+        "利率债": 15.0,
+        "红利指数": 15.0,
+        "交运铁路": 5.53,
+        "金融": 9.99,
+        "家电消费": 5.0,
+        "通信运营商": 3.89,
+        "能源": 7.34,
+        "医药消费": 3.25
+      },
+      "backtest_overlap_pct": 39.11,
+      "effective_names": 8.11,
+      "covered_pct": 50.0,
+      "mean_corr_60": 0.337,
+      "mean_corr_250": 0.316,
+      "worst_day_pct": -2.23,
+      "es95_pct": -1.83
+    }
+  }
+}

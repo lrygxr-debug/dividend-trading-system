@@ -90,21 +90,21 @@ def analyze_broad_market(klines_qfq: Dict[str, pd.DataFrame]) -> Dict[str, Any]:
         regime_label = "进攻/成长主导（Risk-On）"
         regime_note = (
             "大盘与成长风格风险偏好较高，市场资金容易虹吸离开防御性红利/银行板块。"
-            "若银行与高股息标的出现逆势回调跌破120日线，属于典型「跷跷板错杀潜伏窗口」！"
+            "银行回调时需先确认盈利、资产质量与估值。"
         )
     elif (hs_r20 <= -2.5 and not hs_above120) or (cyb_r20 <= -4.0):
         regime = "RISK_OFF_DEFENSIVE"
         regime_label = "避险/防御主导（Risk-Off）"
         regime_note = (
-            "大盘与成长风格承压，避险资金易抱团银行与高股息资产。"
-            "手握红利底仓坐享稳健超额收益；若银行/红利短期脉冲至RSI>80且波段空间≥20%，可适度做差价减持机动仓。"
+            "大盘与成长风格承压。"
+            "银行与红利资产也可能同步下跌，需复核相关性及实际持仓成本。"
         )
     else:
         regime = "OSCILLATION_NEUTRAL"
         regime_label = "存量震荡轮动（Neutral）"
         regime_note = (
             "大盘处于结构性震荡区间，红利与成长交替轮动。"
-            "严格执行周K级别低吸高抛纪律：120日线以下+高股债利差逢低吸纳，不到20%波段空间不轻易折腾。"
+            "同步检查分红覆盖与持仓成本，避免把短期波动视作确定机会。"
         )
 
     return {
@@ -246,10 +246,12 @@ def analyze_stock_seesaw(
 
     if asset.asset_type == "cash_bond_etf":
         seesaw_signal = "避险底仓/流动性泊车"
+    elif asset.is_bank and (c60_cyb >= 0 or c120_cyb >= 0):
+        seesaw_signal = "负相关未获双窗口支持，暂停银行防御加分"
     elif (asset.is_bank or c60_cyb <= 0.10 or inv_cyb >= 50.0):
         if regime == "RISK_ON_GROWTH" and (below_ma120 or ret_20d_stock < -2.0):
             seesaw_bonus = 14.0 if asset.is_bank else 10.0
-            seesaw_signal = "跷跷板黄金潜伏（大盘强吸金导致防御标的非理性回调）"
+            seesaw_signal = "成长走强，防御标的回调，原因待核查"
         elif regime == "RISK_OFF_DEFENSIVE" and ret_20d_stock > 6.0:
             seesaw_bonus = -10.0 if asset.is_bank else -7.0
             seesaw_signal = "避险抱团冲高（大盘弱势推升防御溢价，警惕追高/关注波段止盈）"
@@ -263,7 +265,7 @@ def analyze_stock_seesaw(
             seesaw_bonus = -6.0
             seesaw_signal = "短期显著跑赢大盘（持有底仓吃息，不追高）"
         else:
-            seesaw_signal = "防御对冲稳态（与大盘维持低/负相关）"
+            seesaw_signal = "历史相关观察（与大盘维持低/负相关）"
     else:
         if ex20_hs < -5.0 and below_ma120:
             seesaw_bonus = 5.0

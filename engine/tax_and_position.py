@@ -20,7 +20,7 @@ from config.stock_pool import ALLOCATION_PLANS, STRATEGY_CONFIG
 
 def dividend_tax_rate_by_days(holding_days: int, is_etf: bool = False) -> float:
     """
-    A股股息红利差别化个人所得税政策：
+    仅供天数滑块近似演示。按交易日期的回测使用 engine.ledger。
       - 场内红利ETF：基金层面已代扣，个人买卖ETF无持股期限补税差异（按0%额外补税处理）
       - A股个股（按FIFO先入先出）：
           * <= 30 天：20%
@@ -42,7 +42,7 @@ def compute_fifo_tax_impact(
     annual_turnover: float = 0.3,
     is_etf: bool = False,
 ) -> Dict[str, Any]:
-    """计算给定持有时长与换手频率下的实际税后股息率与交易成本损耗。"""
+    """计算给定持有时长与换手频率下的情景税后股息率与交易成本损耗。"""
     tax_rate = dividend_tax_rate_by_days(holding_days, is_etf=is_etf)
     after_tax_yield = pretax_dividend_yield * (1.0 - tax_rate)
     # 估算双边交易成本（买入佣金 + 卖出佣金 + 个股卖出印花税）
@@ -51,18 +51,18 @@ def compute_fifo_tax_impact(
         * 100.0
     )
     annual_friction_pct = round_trip_cost_pct * annual_turnover
-    net_yield = max(0.0, after_tax_yield - annual_friction_pct)
+    net_yield = after_tax_yield - annual_friction_pct
 
     short_days = STRATEGY_CONFIG["dividend_tax_short_days"]
     mid_days = STRATEGY_CONFIG["dividend_tax_mid_days"]
     if is_etf:
         tip = f"红利ETF不受个人持股期限补税影响，更适合偏低频（≥{STRATEGY_CONFIG['etf_swing_min_pct']:.0f}%空间）周K波段。"
     elif holding_days <= short_days:
-        tip = f"高税警告：持股≤{short_days}天卖出将按FIFO补缴20%红利税，强烈建议保留底仓跨过12个月免税期！"
+        tip = f"高税警告：持股≤{short_days}天卖出将按FIFO补缴20%红利税，实际按账户批次与自然月复核。"
     elif holding_days <= mid_days:
         tip = f"中税提示：持股1–12个月卖出需按FIFO补缴10%红利税；波段空间不足{STRATEGY_CONFIG['stock_swing_min_pct']:.0f}%时切勿折腾。"
     else:
-        tip = "最优免税状态：持股已满1年，享受0%红利税！做波段时仅动用额外机动仓，保护老底仓。"
+        tip = "天数情景估算为免税。按自然年复核，卖出时老批次优先扣减。"
 
     return {
         "pretax_yield_pct": round(pretax_dividend_yield, 2),
@@ -145,8 +145,8 @@ def build_portfolio_allocations(
                     "sector": x["asset"]["sector"],
                     "tier_label": x["asset"]["tier_label"],
                     "weight_in_bucket": w / s,
-                    "div_yield": x["fundamental"]["current_div_yield"],
-                    "spread": x["fundamental"]["current_spread"],
+                    "div_yield": x["fundamental"]["effective_div_yield"],
+                    "spread": x["fundamental"]["effective_spread"],
                     "action_label": x["signal"]["action_label"],
                     "core_ratio": x["asset"]["core_ratio"],
                 }
@@ -204,7 +204,7 @@ def build_portfolio_allocations(
             holdings.append(
                 {
                     "code": "510300",
-                    "name": "沪深300ETF（宽基对冲）",
+                    "name": "沪深300ETF（宽基配置）",
                     "sector": "宽基指数",
                     "tier_label": "风格平衡·宽基指数",
                     "weight_pct": round(bw * 100.0, 2),
@@ -213,7 +213,7 @@ def build_portfolio_allocations(
                     "swing_amount_rmb": round(amt * 0.3, 0),
                     "div_yield": broad_idx_dy,
                     "spread": broad_idx_spread,
-                    "action_label": "与银行红利跷跷板对冲",
+                    "action_label": "宽基分散，相关性会变化",
                 }
             )
 

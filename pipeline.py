@@ -1,7 +1,7 @@
 """
 红利股交易系统 — 端到端分析编排器 (Pipeline)
 串联：数据拉取 -> 基本面与十年股债利差 -> 大盘与银行跷跷板 -> 洪灏四维技术共振(日/周双周期)
-     -> 仓位/FIFO分红税/复利推演 -> 2018–2026真实历史回测 -> 导出结构化JSON与每日交易计划报告
+     -> 仓位/FIFO分红税/复利推演 -> 固定池模拟 -> 导出结构化JSON与每日交易计划报告
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 
 from config.stock_pool import DATA_FETCH_CONFIG, STOCK_POOL, STRATEGY_CONFIG
+from engine.review import review_asset, portfolio_risk
 from data.fetcher import MarketDataFetcher
 from engine.backtest import compute_signal_hit_rate_stats, run_portfolio_backtest
 from engine.commentary import (
@@ -162,6 +163,18 @@ def run_full_pipeline(
         weekly_ind = compute_indicators(wk) if wk is not None and not wk.empty else pd.DataFrame()
         sig = synthesize_signal(asset, daily_ind, weekly_ind, fund, seesaw)
 
+        if asset.asset_type != "cash_bond_etf":
+            review = review_asset(asset, fund, qt, qfq, raw, wk, fin, div,
+                                  market_summary["as_of"], treasury_summary["as_of"], seesaw)
+            fund["review"] = review
+            sig["risk_warnings"] = review["flags"] + sig.get("risk_warnings", [])
+            if review["flags"] and sig["action_code"] != "SWING_TRIM":
+                sig["prior_signal"] = sig["action_code"]
+                sig["action_code"] = "REVIEW"
+                sig["action_label"] = "减仓复核" if review["review_exit"] else "暂停新增，待复核"
+                sig["action_priority"] = 0
+                sig["execution_plan"] = {}
+
         hit_stats = (
             compute_signal_hit_rate_stats(asset.code, qfq, raw, div, treasury_df, weekly_df=wk)
             if asset.asset_type != "cash_bond_etf"
@@ -170,7 +183,7 @@ def run_full_pipeline(
 
         # FIFO 分红税情景对比（<30天 / 1–12个月 / >12个月）
         is_etf = asset.asset_type != "stock"
-        cur_dy = float(fund.get("current_div_yield") or 0.0)
+        cur_dy = float(fund.get("effective_div_yield") or 0.0)
         tax_scenarios = {
             "lt_30d": compute_fifo_tax_impact(cur_dy, 15, annual_turnover=2.0, is_etf=is_etf),
             "1_12m": compute_fifo_tax_impact(cur_dy, 180, annual_turnover=0.6, is_etf=is_etf),
@@ -196,7 +209,7 @@ def run_full_pipeline(
     # 4. 生成三大资金分配方案 & 股息覆盖生活费默认推演
     allocation_plans = build_portfolio_allocations(analyzed_assets, total_capital=total_capital)
     equity_assets = [a for a in analyzed_assets if not a["fundamental"].get("is_bond_cash")]
-    avg_pool_yield = float(np.mean([a["fundamental"]["current_div_yield"] for a in equity_assets])) if equity_assets else 4.8
+    avg_pool_yield = float(np.mean([a["fundamental"]["effective_div_yield"] for a in equity_assets])) if equity_assets else 4.8
     freedom_sim = simulate_dividend_freedom(
         initial_capital=total_capital,
         annual_contribution=STRATEGY_CONFIG["default_annual_contribution_rmb"],
@@ -214,8 +227,8 @@ def run_full_pipeline(
                 "code": b["asset"]["code"],
                 "name": b["asset"]["name"],
                 "price": b["fundamental"]["current_price"],
-                "div_yield": b["fundamental"]["current_div_yield"],
-                "spread": b["fundamental"]["current_spread"],
+                "div_yield": b["fundamental"]["effective_div_yield"],
+                "spread": b["fundamental"]["effective_spread"],
                 "dist_ma120_pct": b["signal"]["daily"]["ma"]["dist_ma120_pct"],
                 "dist_wma60_pct": b["signal"]["weekly"]["ma"]["dist_ma60_pct"] if b["signal"]["weekly"].get("available") else None,
                 "rsi6": b["signal"]["daily"]["rsi"]["rsi6"],
@@ -232,13 +245,15 @@ def run_full_pipeline(
         ]
     }
 
-    # 6. 运行 2018–2026 实盘历史回测
+    # 6. 固定样本代理组合
     backtest_result = (
         run_portfolio_backtest(klines_qfq, klines_raw, dividends, treasury_df, klines_week=klines_week)
         if run_backtest
         else {"available": False}
     )
 
+    portfolio_risk(allocation_plans, analyzed_assets, klines_qfq,
+                   [a["code"] for a in backtest_result.get("universe", [])] or None)
     # 7. 全局统计看板指标
     action_counts: Dict[str, int] = {}
     below_ma120_list = []
@@ -262,18 +277,21 @@ def run_full_pipeline(
         if w.get("available") and w["ma"].get("below_ma60"):
             below_wma60_list.append(a["asset"]["code"])
 
-    avg_spread = float(np.mean([a["fundamental"]["current_spread"] for a in equity_assets])) if equity_assets else 0.0
-    max_spread_item = max(equity_assets, key=lambda x: x["fundamental"]["current_spread"]) if equity_assets else None
+    avg_spread = float(np.mean([a["fundamental"]["effective_spread"] for a in equity_assets])) if equity_assets else 0.0
+    max_spread_item = max(equity_assets, key=lambda x: x["fundamental"]["effective_spread"]) if equity_assets else None
 
     summary_dict = {
         "total_pool_count": len(analyzed_assets),
         "equity_count": len(equity_assets),
         "bond_cash_count": len(analyzed_assets) - len(equity_assets),
         "latest_cgb_10y": treasury_summary["latest_10y"],
+        "raw_avg_pool_div_yield": round(float(np.mean([a["fundamental"]["current_div_yield"] for a in equity_assets])), 2),
+        "raw_avg_pool_spread": round(float(np.mean([a["fundamental"]["current_spread"] for a in equity_assets])), 2),
+        "review_count": sum(bool(a["fundamental"]["review"]["flags"]) for a in equity_assets),
         "avg_pool_div_yield": round(avg_pool_yield, 2),
         "avg_pool_spread": round(avg_spread, 2),
         "top_spread_stock": (
-            f"{max_spread_item['asset']['name']} (+{max_spread_item['fundamental']['current_spread']:.2f}%)"
+            f"{max_spread_item['asset']['name']} (+{max_spread_item['fundamental']['effective_spread']:.2f}%)"
             if max_spread_item
             else ""
         ),
@@ -337,13 +355,13 @@ def _write_markdown_report(report: Dict[str, Any], path: Path) -> None:
     bt = report.get("backtest") or {}
 
     lines = [
-        f"# 红利股交易系统 · 实战信号与选股报告（{report['as_of_date']}）",
+        f"# 红利股交易系统 · 候选与复核报告（{report['as_of_date']}）",
         "",
         "## 一、宏观大盘、无风险利率锚与权重配置",
         f"- **中国 10 年期国债收益率**：`{s['latest_cgb_10y']:.4f}%`（近10年均值 `{report['treasury']['avg_10y_over_10yr']:.2f}%`）",
         f"- **精选池规模（化繁为简）**：`{s['total_pool_count']}` 只（`{s['equity_count']}` 只央国企/大金融+美的+红利ETF + `{s['bond_cash_count']}` 只防御债/货基）",
         f"- **核心评分权重**：**股债利差 `45%`** + 央国企大企业质量 `22%`（红利价值合计 **67%**） > 技术择时共振 `23%` + 大盘跷跷板 `10%`",
-        f"- **红利池平均股息率 / 平均股债利差**：`{s['avg_pool_div_yield']:.2f}%` / **`+{s['avg_pool_spread']:.2f}%`**",
+        f"- **红利池平均有效股息率 / 平均有效股债利差**：`{s['avg_pool_div_yield']:.2f}%` / **`+{s['avg_pool_spread']:.2f}%`**",
         f"- **当前大盘环境**：`{m['regime_label']}` — {m['regime_note']}",
         f"- **全池技术扫描**：120日半年线以下 `{s['below_ma120_count']}` 只 ｜ 60周线以下 `{s['below_wma60_count']}` 只 ｜ RSI(6)<20 超卖 `{s['oversold_count']}` 只 ｜ RSI(6)>80 超买 `{s['overbought_count']}` 只",
         "",
@@ -381,8 +399,8 @@ def _write_markdown_report(report: Dict[str, Any], path: Path) -> None:
         distw60 = f"{w['ma']['dist_ma60_pct']:+.1f}%" if w.get("available") and w["ma"].get("dist_ma60_pct") is not None else "-"
         r6_s = f"{d['rsi']['rsi6']}" if d.get("available") else "-"
         lines.append(
-            f"| {a['code']} | {a['name']} | {a['tier_label']} | {mcap_s} | {f['current_price']} | {f['current_div_yield']:.2f}% | "
-            f"{f['div_yield_10y_avg']:.2f}% | +{f['current_spread']:.2f}% ({f['spread_10y_percentile']:.0f}%) | "
+            f"| {a['code']} | {a['name']} | {a['tier_label']} | {mcap_s} | {f['current_price']} | {f['effective_div_yield']:.2f}% | "
+            f"{f['div_yield_10y_avg']:.2f}% | +{f['effective_spread']:.2f}% ({f['spread_10y_percentile']:.0f}%) | "
             f"{f.get('spread_score', '-')} | **{sig['composite_score']}** | {dist120} | {distw60} | {r6_s} | **{sig['action_label']}** |"
         )
 
@@ -395,15 +413,18 @@ def _write_markdown_report(report: Dict[str, Any], path: Path) -> None:
         lines.extend(
             [
                 "",
-                f"## 四、真实历史回测验证（{bt['period']}，初始本金 ¥{bt['initial_capital']:,.0f}）",
+                f"## 四、固定样本代理回测（{bt['period']}，初始本金 ¥{bt['initial_capital']:,.0f}）",
                 "| 策略组合 | 总收益率 | 年化收益(CAGR) | 最大回撤 | 夏普比率 | 卡玛比率 | 期末净值 |",
                 "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
-                f"| **本红利交易系统（底仓吃息+周K波段+国债泊车）** | **{ms['total_return_pct']:+.2f}%** | **{ms['cagr_pct']:.2f}%** | **{ms['max_drawdown_pct']:.2f}%** | **{ms['sharpe_ratio']:.2f}** | **{ms['calmar_ratio']:.2f}** | ¥{ms['final_equity']:,.0f} |",
+                f"| **代理组合（次日开盘）** | **{ms['total_return_pct']:+.2f}%** | **{ms['cagr_pct']:.2f}%** | **{ms['max_drawdown_pct']:.2f}%** | **{ms['sharpe_ratio']:.2f}** | **{ms['calmar_ratio']:.2f}** | ¥{ms['final_equity']:,.0f} |",
                 f"| 纯红利等权买入持有（含股息复投） | {mbh['total_return_pct']:+.2f}% | {mbh['cagr_pct']:.2f}% | {mbh['max_drawdown_pct']:.2f}% | {mbh['sharpe_ratio']:.2f} | {mbh['calmar_ratio']:.2f} | ¥{mbh['final_equity']:,.0f} |",
                 f"| 红利ETF (510880) 买入持有 | {metf['total_return_pct']:+.2f}% | {metf['cagr_pct']:.2f}% | {metf['max_drawdown_pct']:.2f}% | {metf['sharpe_ratio']:.2f} | {metf['calmar_ratio']:.2f} | ¥{metf['final_equity']:,.0f} |",
                 f"| 沪深300基准指数 (000300) | {mhs['total_return_pct']:+.2f}% | {mhs['cagr_pct']:.2f}% | {mhs['max_drawdown_pct']:.2f}% | {mhs['sharpe_ratio']:.2f} | {mhs['calmar_ratio']:.2f} | ¥{mhs['final_equity']:,.0f} |",
                 "",
-                f"- 累计实收税后现金分红：**¥{ts['total_net_dividend_rmb']:,.0f}** ｜ 相比短线20%税率累计节税：**¥{ts['tax_saved_vs_short_term_rmb']:,.0f}** ｜ 波段闭环胜率：**{ts['swing_win_rate_pct']:.1f}%**（共 {ts['swing_closed_trades']} 次波段止盈）",
+                f"- 现金匹配对照年化 {bt['metrics']['matched_cash']['cagr_pct']}%，最大回撤 {bt['metrics']['matched_cash']['max_drawdown_pct']}%。",
+                f"- 净股息 ¥{ts['total_net_dividend_rmb']:,.0f}，已扣税 ¥{ts['total_div_tax_paid_rmb']:,.0f}。机动平仓 {ts['swing_closed_trades']} 次，条件胜率 {str(ts['swing_win_rate_pct'])+'%' if ts['swing_closed_trades'] else '无样本'}。仅止盈退出，存在选择偏差。",
+                f"- 机动未平仓 {len(ts['open_positions'])} 只，含息亏损 {ts['open_loss_count']} 只，合计负盈亏 ¥{ts['open_loss_rmb']:,.0f}，最长 {ts['max_open_days']} 天。",
+                "- " + bt["method"] + " 不能据此推断页面评分或配置方案的超额收益。",
             ]
         )
 

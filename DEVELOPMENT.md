@@ -145,3 +145,12 @@ git status -sb
 - [离线 CI](.github/workflows/tests.yml) 在 PR、推送 main 或手动触发时安装开发依赖并运行默认测试，不发布看板。
 - [每日刷新](.github/workflows/daily_update.yml) 计划于 UTC 周一至五 07:30 运行，也可手动触发。两者都会抓取数据、提交生成物并部署 docs。推送 main 时，影响看板的源码变化会先测试、刷新再部署，仅变更 docs/index.html 时直接部署。仓库需允许工作流写入，并启用 Actions 发布 Pages。
 - Linux 可选用 [daily_cron.sh](scripts/daily_cron.sh)。在按北京时间运行的 cron 中设置 `30 15 * * 1-5 PATH=/绝对路径/.venv-dev/bin:/usr/bin:/bin bash /绝对路径/scripts/daily_cron.sh`。替换两处路径，日志见 `output/cron.log`。本地脚本不会推送 Git。
+
+## 7. 策略审查与复现
+
+在完整缓存上执行 `python -X utf8 scripts/audit_strategy.py data_cache`。它将缓存复制到临时目录、禁止 HTTP 请求并隔离输出，最终仅写入本地 `output/strategy_audit.json`。历史运行的摘要和口径见 [策略审查](research/strategy-review.md)。每日行情变化或供应商修订会改变结果，复现时先比较 cache_sha256。生产缓存没有随仓库分发。
+
+- `data/fetcher.py` 从同源日线聚合周线，分段请求失败时切换腾讯备用域名。周内保留最新一根未完结周线。
+- `engine/backtest.py` 构造时点含息序列、对照曲线及可选敏感性实验。`engine/simulation.py` 管理经济仓，`engine/ledger.py` 单独管理证券税务批次。
+- `engine/review.py` 生成财务复核与组合风险摘要。`REVIEW` 暂停新增。单股字段 current_* 保留原始值，effective_* 用于估值。观点表 live_* 为有效值，raw_* 保留原始值，旧快照不跨口径计算股息变化。
+- 改动筛选逻辑时，打开看板切换目标利差 2、3、3.5、4.5、5，核对首页数量、点击后的列表、抽屉和图表状态。检查无候选、无回测、缺失财务、异常高息场景。

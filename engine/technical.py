@@ -6,7 +6,7 @@
      - RSI 极值分区：<10 严重超卖 / <20 超卖 / >80 超买 / >90 严重超买（同时提供同花顺默认RSI(6)捕捉极值与洪灏标准RSI(14)验证动量偏向）
      - MACD (12, 26, 9)：金叉买入、死叉卖出 + 柱体斜率提前预警（化解MACD滞后性）
   2. 洪灏《技术指标速查表》（图3）：
-     - 哲学：价格是源头，不堆叠同质冗余指标，建立四类独立维度共振：
+     - 哲学：价格是源头，不堆叠同质冗余指标，建立四类技术观察维度（统计上可能相关）：
        ① 趋势 (Trend)：均线结构 + ADX(14) (<20无趋势/震荡, 20-25发展中, >25强趋势)
        ② 动量 (Momentum)：RSI(6 & 14) + MACD（严守警示：超买≠自动卖出，超卖≠自动买进）
        ③ 波幅 (Volatility)：ATR(14)（止损/分批步长/波动率头寸）+ 布林带(20,2) + 肯特纳通道(20,2ATR)（TTM挤压）
@@ -279,7 +279,7 @@ def _summarize_timeframe(ind_df: pd.DataFrame, tf_name: str) -> Dict[str, Any]:
     # 7级均线阶梯位置文案（洪灏图4 + 用户日120/周60买点锚）
     if tf_name == "weekly":
         if ma60 and c < ma60:
-            ma_zone = "60周线之下 · 周K长线黄金买点区"
+            ma_zone = "60周线之下 · 周K长线观察区"
         elif ma50 and c < ma50:
             ma_zone = "50周线~60周线 · 逼近周K买点锚"
         elif _r("ema20") and c < _r("ema20"):
@@ -291,7 +291,7 @@ def _summarize_timeframe(ind_df: pd.DataFrame, tf_name: str) -> Dict[str, Any]:
     elif ma200 and c < ma200:
         ma_zone = "200SMA~250SMA · 长期牛熊分界观察区"
     elif ma120 and c < ma120:
-        ma_zone = "120日半年线之下 · 黄金安全垫潜伏区"
+        ma_zone = "120日半年线之下 · 观察区"
     elif ma100 and c < ma100:
         ma_zone = "100SMA~120SMA · 深度回调靠近买点"
     elif ma50 and c < ma50:
@@ -460,7 +460,7 @@ def synthesize_signal(
       1) 基本面与十年股债利差安全垫
       2) 大盘环境与银行跷跷板加成
       3) 日K + 周K 用户核心技术规则（MA120 / RSI 10-20-80-90 / MACD金叉死叉）
-      4) 洪灏四维非重叠共振（趋势/动量/波幅/价格行为）+ 7级均线阶梯 + 图2波段空间纪律（20%/10%）
+      4) 洪灏四维技术观察（趋势/动量/波幅/价格行为）+ 7级均线阶梯 + 图2波段空间纪律（20%/10%）
     """
     daily = _summarize_timeframe(daily_ind_df, "daily")
     weekly = _summarize_timeframe(weekly_ind_df, "weekly")
@@ -533,7 +533,7 @@ def synthesize_signal(
     fund_min = STRATEGY_CONFIG["action_fund_score_min"]
 
     # ------------------------------------------------------------------
-    # 洪灏四维非重叠共振评估（买入视角 & 卖出波段视角）
+    # 洪灏四维技术观察评估（买入视角 & 卖出波段视角）
     # ------------------------------------------------------------------
     # 维度1：趋势与均线位置 (Trend — 融合用户120日线 + 60周线 + 洪灏250年线与ADX)
     below_ma120 = ma["below_ma120"]
@@ -684,7 +684,6 @@ def synthesize_signal(
     # 可执行交易动作分类（股债利差门槛一票否决 + 图2波段门槛 + 保留底仓）
     # ------------------------------------------------------------------
     cur_spread = float(fundamental.get("effective_spread", fundamental.get("current_spread", 0.0)))
-    raw_spread = float(fundamental.get("current_spread", 0.0))
     gain_120d = float(pa.get("gain_from_120d_low_pct", 0.0))
     swing_th = float(asset.swing_threshold_pct)  # ETF 10%, 个股 20%
 
@@ -692,15 +691,15 @@ def synthesize_signal(
     risk_warnings: List[str] = []
 
     if cur_spread >= STRATEGY_CONFIG["spread_excellent"]:
-        buy_reasons.append(f"十年股债利差安全垫极厚（核心权重45%）：当前股息率 {fundamental['current_div_yield']:.2f}% − 10Y国债 {fundamental['current_cgb_10y']:.2f}% = +{raw_spread:.2f}%（10年均息 {fundamental['div_yield_10y_avg']:.2f}%，利差分位 {fundamental['spread_10y_percentile']:.0f}%）。")
+        buy_reasons.append(f"有效利差达到筛选阈值（核心权重45%）：有效股息率 {fundamental['effective_div_yield']:.2f}% − 10Y国债 {fundamental['current_cgb_10y']:.2f}% = +{cur_spread:.2f}%（10年均息 {fundamental['div_yield_10y_avg']:.2f}%，利差分位 {fundamental['spread_10y_percentile']:.0f}%）。")
     elif cur_spread >= STRATEGY_CONFIG["spread_good"]:
-        buy_reasons.append(f"股债利差安全垫扎实（核心权重45%）：当前利差 +{raw_spread:.2f}%，10年均息 {fundamental['div_yield_10y_avg']:.2f}%（有效安全垫 +{cur_spread:.2f}%）。")
+        buy_reasons.append(f"股债利差安全垫扎实（核心权重45%）：当前利差 +{cur_spread:.2f}%，10年均息 {fundamental['div_yield_10y_avg']:.2f}%（有效安全垫 +{cur_spread:.2f}%）。")
     else:
         risk_warnings.append(f"股债利差偏薄（有效利差仅 +{cur_spread:.2f}%），红利股第一性原理不达标，即使技术回调也不急于出手。")
 
     if below_wma60 and below_ma120:
         buy_reasons.append(
-            f"日周双周期价值共振：股价同时位于周K 60周线（{wma60}）下方 {abs(dist_wma60):.1f}% 与日K 120日线（{ma['sma120']}）下方 {abs(ma['dist_ma120_pct']):.1f}%，长线买点极具吸引力！"
+            f"日周双周期价值共振：股价同时位于周K 60周线（{wma60}）下方 {abs(dist_wma60):.1f}% 与日K 120日线（{ma['sma120']}）下方 {abs(ma['dist_ma120_pct']):.1f}%，需排除盈利下行。"
         )
     elif below_wma60:
         buy_reasons.append(f"股价位于周K 60周线（{wma60}）下方 {abs(dist_wma60):.1f}%，属于中长线周K级别优质买点区。")
@@ -719,7 +718,7 @@ def synthesize_signal(
     if macd["recent_golden"]:
         buy_reasons.append(f"日K 触发 {macd['label']}，右侧动量确认。")
     if w_avail and w_macd.get("recent_golden"):
-        buy_reasons.append("周K 同步出现 MACD 金叉，符合「按周K级别决策」高胜率共振！")
+        buy_reasons.append("周K 同步出现 MACD 金叉，符合「按周K级别决策」共振条件。")
     if seesaw_bonus >= 8.0:
         buy_reasons.append(f"大盘跷跷板加成：{seesaw['seesaw_signal']}（近60日与创业板相关性 {seesaw['corr_60d_cyb']}）。")
 
@@ -739,7 +738,7 @@ def synthesize_signal(
     if fundamental.get("special_dividend_spike"):
         risk_warnings.append(
             f"多年股息率校验（图2第8节）：当前TTM股息率 {fundamental['current_div_yield']:.2f}% 显著高于近10年均息 "
-            f"{fundamental['div_yield_10y_avg']:.2f}%（含阶段性高额/特别分红），切勿仅凭单年股息率决策！"
+            f"{fundamental['div_yield_10y_avg']:.2f}%（可能含一次性派息或价格下跌影响），切勿仅凭单年股息率决策！"
         )
 
     # 决策树（兼顾右侧共振买点、左侧极度超卖、60周线/250年线价值安全垫、波段差价止盈、禁追高、核心持有吃息）
@@ -752,7 +751,7 @@ def synthesize_signal(
         and not is_overbought_now
     ):
         action_code = "STRONG_BUY"
-        action_label = "黄金共振买点（建议建仓/加仓）"
+        action_label = "共振候选（需复核）"
         action_priority = 95
     elif (
         cur_spread >= STRATEGY_CONFIG["spread_good"]
@@ -761,7 +760,7 @@ def synthesize_signal(
         and (is_severe_oversold_now or is_oversold_now)
     ):
         action_code = "LEFT_ACCUMULATE"
-        action_label = "左侧超卖安全垫（RSI超卖·按ATR分批低吸）"
+        action_label = "左侧超卖安全垫（RSI超卖·观察ATR区间）"
         action_priority = 88
     elif (
         cur_spread >= STRATEGY_CONFIG["spread_good"]
@@ -770,7 +769,7 @@ def synthesize_signal(
         and below_ma120
     ):
         action_code = "LEFT_ACCUMULATE"
-        action_label = "60周线+半年线双破价值区（按ATR分批低吸）"
+        action_label = "60周线+半年线双破价值区（观察ATR区间）"
         action_priority = 86
     elif (
         cur_spread >= STRATEGY_CONFIG["spread_good"]
@@ -778,7 +777,7 @@ def synthesize_signal(
         and below_wma60
     ):
         action_code = "LEFT_ACCUMULATE"
-        action_label = "60周线下方优质买点（按ATR分批低吸）"
+        action_label = "60周线下方优质买点（观察ATR区间）"
         action_priority = 84
     elif (
         cur_spread >= STRATEGY_CONFIG["spread_good"]
@@ -788,7 +787,7 @@ def synthesize_signal(
         and buy_resonance_cnt >= 2
     ):
         action_code = "LEFT_ACCUMULATE"
-        action_label = "年线真实价值区（跌破MA250·按ATR分批低吸）"
+        action_label = "年线真实价值区（跌破MA250·观察ATR区间）"
         action_priority = 82
     elif (
         gain_120d >= swing_th
@@ -796,11 +795,11 @@ def synthesize_signal(
         and (macd_sell_trigger or is_severe_overbought_now or sell_resonance_cnt >= 3)
     ):
         action_code = "SWING_TRIM"
-        action_label = f"波段止盈做差价（保留{int(asset.core_ratio*100)}%底仓）"
+        action_label = f"区间涨幅提醒（参考{int(asset.core_ratio*100)}%底仓）"
         action_priority = 80
         risk_warnings.append(
             f"近120日低点以来波段空间已达 +{gain_120d:.1f}%（≥图2实操阈值 {swing_th:.0f}%），"
-            f"可仅减持机动波段仓（{int((1-asset.core_ratio)*100)}%），切记核查FIFO持有期避免20%短期红利税！"
+            f"低点涨幅不等于账户浮盈，复核成本与机动仓（{int((1-asset.core_ratio)*100)}%），切记核查FIFO持有期避免20%短期红利税！"
         )
     elif is_severe_overbought_now or (is_overbought_now and not below_ma120 and not below_wma60 and (ma["dist_ma120_pct"] or 0) > ob_ma120_dist):
         action_code = "AVOID_OVERBOUGHT"
