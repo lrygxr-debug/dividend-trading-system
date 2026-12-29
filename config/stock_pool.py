@@ -119,58 +119,155 @@ BENCHMARKS = {
 }
 
 # ==============================================================================
-# 核心策略参数与权重配置（股债利差为核心主权重 > 技术面辅助择时）
+# 数据拉取与接口工程参数（集中管理，避免散落硬编码）
+# ==============================================================================
+DATA_FETCH_CONFIG = {
+    "http_timeout_sec": 15,                 # [工程经验值] 单次 HTTP 请求超时秒数
+    "http_max_retries": 3,                  # [工程经验值] 瞬时网络波动最大重试次数
+    "http_retry_backoff_sec": 0.4,          # [工程经验值] 线性退避基准间隔（秒）
+    "default_max_workers": 8,               # [工程经验值] 并发抓取线程数（兼顾耗时与源站限流）
+    "tencent_max_bars_per_request": 640,    # [数据源硬限制] 腾讯财经 fqkline 单次接口上限 640 根
+    "treasury_start_date": "2015-01-01",    # [业务窗口] 覆盖完整 10 年+ 国债收益历史
+    "dividend_start_date": "2014-01-01",    # [业务窗口] 早于行情 1 年，确保 2015 年起 TTM 股息无断档
+    "eastmoney_treasury_page_size": 500,    # [数据源分页] 东财单页最大条数
+    "eastmoney_treasury_max_pages": 8,      # [数据源分页] 最多翻页数（实际在 < start_date 时提前停止）
+    "eastmoney_dividend_page_size": 60,     # [数据源分页] 足以覆盖单股 15 年+ 分红记录
+    "eastmoney_financial_page_size": 28,    # [数据源分页] 7 年 × 4 季报 = 28 期
+    "annual_financial_years": 7,            # [业务窗口] 缓存近 7 年年报（供 5 年均值与容错）
+    "dividend_per_10_shares_unit": 10.0,    # [A股市场口径] 东财分红按「每10股派X元」披露，折算每股需 /10
+    "rmb_per_yi": 1e8,                      # [单位换算] 1 亿元 = 10^8 元
+    "kline_export_daily_bars": 180,         # [输出控制] JSON 导出最近日K根数
+    "kline_export_weekly_bars": 120,        # [输出控制] JSON 导出最近周K根数
+    "ui_pack_daily_bars": 120,              # [UI控制] 前端嵌入最近日K根数（覆盖半年线视角）
+    "ui_pack_weekly_bars": 80,              # [UI控制] 前端嵌入最近周K根数（覆盖60周线视角）
+}
+
+# ==============================================================================
+# 核心策略参数与权重配置（统一单一事实来源 + 显式标注参数来源与依据）
+# 来源分类说明：
+#   [法定/市场规则] — 国家税法/交易所规则/金融数学通用口径
+#   [用户明确指定]  — 用户对话要求或图片2/3/4明确给出的规则与指标参数
+#   [经验值·待验证] — 缺乏严格理论唯一解，由实现阶段结合经验设定，建议后续结合历史敏感性持续复核
 # ==============================================================================
 STRATEGY_CONFIG = {
-    # 综合评分显式权重（总计 100%，股债利差权重显著高于技术面！）
+    # --- A. 综合评分显式权重（总计 100%） ---
+    # 方向依据：[用户明确指定] 股债利差重要性 > 技术面、优先央国企大企业
+    # 具体切分：[经验值·待验证] 45 / 22 / 23 / 10 具体比例可按用户偏好调整
     "weights": {
-        "dividend_bond_spread": 0.45,   # 45% 股息率 − 十年国债收益率差值（当前利差 + 10年均息利差 + 10年分位）
-        "enterprise_quality": 0.22,     # 22% 央国企大企业护城河 + ROE/FCF + 分红政策承诺（红利基本面合计 67%）
-        "technical_resonance": 0.23,    # 23% 技术择时共振（120日线 / 60周线 / RSI / MACD / 洪灏四维）
-        "market_seesaw": 0.10,          # 10% 大盘环境与银行/红利跷跷板择时修正
+        "dividend_bond_spread": 0.45,   # [经验值·待验证] 45% 股息率 − 十年国债收益率差值
+        "enterprise_quality": 0.22,     # [经验值·待验证] 22% 央国企大企业护城河 + ROE/FCF + 分红承诺
+        "technical_resonance": 0.23,    # [经验值·待验证] 23% 技术择时共振
+        "market_seesaw": 0.10,          # [经验值·待验证] 10% 大盘环境与银行跷跷板修正
     },
 
-    # 用户技术规则
-    "ma_buy_anchor": 120,               # 日K好买点：120日均线（半年线）以下
-    "weekly_ma_buy_anchor": 60,         # 周K好买点：60周均线（Weekly SMA60）以下
-    "rsi_fast_period": 6,               # 同花顺默认RSI(6)，用于精确捕捉 <10/<20/>80/>90 极值区
-    "rsi_std_period": 14,               # 洪灏标准RSI(14)，用于 >50/>70/<30 动量偏向验证
-    "rsi_oversold": 20.0,               # 超卖
-    "rsi_severe_oversold": 10.0,        # 严重超卖
-    "rsi_overbought": 80.0,             # 超买
-    "rsi_severe_overbought": 90.0,      # 严重超买
-    "macd_fast": 12,
+    # --- B. 用户技术规则与洪灏技术分析参数（[用户明确指定] + 图3/图4标准） ---
+    "ma_buy_anchor": 120,               # [用户明确指定] 日K好买点：120日均线（半年线）以下
+    "weekly_ma_buy_anchor": 60,         # [用户明确指定] 周K好买点：60周均线（Weekly SMA60）以下
+    "rsi_fast_period": 6,               # [市场软件标准] 同花顺默认 RSI(6)，匹配 <10/<20/>80/>90 极值区
+    "rsi_std_period": 14,               # [理论/图3标准] Wilder / 洪灏标准 RSI(14)
+    "rsi_severe_oversold": 10.0,        # [用户明确指定] 严重超卖
+    "rsi_oversold": 20.0,               # [用户明确指定] 超卖
+    "rsi_neutral": 50.0,                # [理论/图3标准] RSI 多空分水岭
+    "rsi_overbought": 80.0,             # [用户明确指定] 超买
+    "rsi_severe_overbought": 90.0,      # [用户明确指定] 严重超买
+    "macd_fast": 12,                    # [经典标准] MACD(12, 26, 9)
     "macd_slow": 26,
     "macd_signal": 9,
 
     # 洪灏 7 级均线阶梯 + 通道/波幅/趋势强度参数（图3 & 图4）
     "ema_periods": [5, 10, 20],
-    "sma_periods": [50, 100, 120, 200, 250],
-    "adx_period": 14,
-    "atr_period": 14,
-    "bb_period": 20,
+    "sma_periods": [50, 60, 100, 120, 200, 250],
+    "adx_period": 14,                   # [图3标准] Wilder ADX(14)
+    "adx_weak_max": 20.0,               # [图3标准] ADX < 20：无/弱趋势，适合震荡高抛低吸
+    "adx_strong_min": 25.0,             # [图3标准] ADX > 25：强趋势（下跌时严防接飞刀）
+    "atr_period": 14,                   # [图3标准] Wilder ATR(14)
+    "bb_period": 20,                    # [图3标准] 布林带 (20, 2σ)
     "bb_std": 2.0,
-    "kc_period": 20,
+    "kc_period": 20,                    # [图3标准] 肯特纳通道 (20 EMA, 2×ATR)
     "kc_atr_mult": 2.0,
-    "vwap_window": 20,
+    "vwap_window": 20,                  # [图3标准] 20日滚动 VWAP
 
-    # 十年股息率 - 十年国债收益率（股债利差安全垫阈值，单位：百分点 %）
-    "spread_excellent": 3.0,            # 利差 >= 3.0%：极厚安全垫
-    "spread_good": 2.0,                 # 利差 >= 2.0%：较厚安全垫
-    "spread_min_pass": 1.5,             # 利差 < 1.5%：安全垫偏薄
+    # --- C. 十年股债利差安全垫阈值与特别分红保护（单位：百分点 %） ---
+    "spread_excellent": 3.0,            # [经验值·待验证] 利差 >= 3.0%：极厚安全垫 / 默认目标买价利差
+    "spread_target_deep": 3.5,          # [经验值·待验证] 利差 >= 3.5%：深度安全垫参考档
+    "spread_good": 2.0,                 # [经验值·待验证] 利差 >= 2.0%：较厚安全垫
+    "spread_min_pass": 1.5,             # [经验值·待验证] 利差 < 1.5%：安全垫偏薄
+    "ttm_dividend_lookback_days": 540,  # [A股实务经验] 兼容中报预披露跨期，严格按报告期槽位去重防双算
+    "special_dividend_spike_mult": 1.75,# [经验值·待验证] 当前股息率 > 1.75×10年均息 判定含特别分红异动
+    "special_dividend_cap_mult": 1.50,  # [经验值·待验证] 含特别分红时有效股息率封顶倍数（防单年高息陷阱）
+    "min_valid_div_yield_pct": 0.05,    # [数据清洗阈值] 剔除上市首年未除息的近零股息噪音
 
-    # 图2 实操差价与税负参数
-    "etf_swing_min_pct": 10.0,          # 红利ETF波段空间阈值 10%
-    "stock_swing_min_pct": 20.0,        # 高股息个股波段空间阈值 20%
-    "dividend_tax_lt_30d": 0.20,        # 持股 < 30天：20%
-    "dividend_tax_30d_1y": 0.10,        # 持股 1–12个月：10%
-    "dividend_tax_gt_1y": 0.00,         # 持股 > 12个月：0%（免税）
-    "commission_rate": 0.00025,         # 交易佣金 万2.5
-    "stamp_duty_sell": 0.0005,          # A股卖出印花税 万5（ETF免印花税）
+    # --- D. 法定税费、交易摩擦与图2波段纪律 ---
+    "trading_days_per_year": 252,       # [金融通用口径] 年化交易日数
+    "calendar_days_per_year": 365.25,   # [历法常数] 含闰年平均年天数
+    "etf_swing_min_pct": 10.0,          # [图2第4节指定] 红利ETF波段空间阈值 10%
+    "stock_swing_min_pct": 20.0,        # [图2第4节指定] 高股息个股波段空间阈值 20%
+    "dividend_tax_short_days": 30,      # [法定规则] 财税[2015]101号：持股 ≤ 1个月（30天）
+    "dividend_tax_mid_days": 365,       # [法定规则] 财税[2015]101号：持股 1个月以上至1年（365天）
+    "dividend_tax_lt_30d": 0.20,        # [法定规则] 20% 股息红利个人所得税
+    "dividend_tax_30d_1y": 0.10,        # [法定规则] 10% 股息红利个人所得税
+    "dividend_tax_gt_1y": 0.00,         # [法定规则] 0% 免征个人所得税
+    "commission_rate": 0.00025,         # [市场常见费率] 券商单边佣金 万2.5（可按实际账户调整）
+    "stamp_duty_sell": 0.0005,          # [法定规则] 财政部税务总局2023年第39号：A股卖出印花税 万5（ETF免征）
 
-    # 银行/红利与大盘跷跷板参数
-    "seesaw_corr_window": 60,           # 60日滚动相关系数
-    "seesaw_neg_threshold": -0.15,      # 负相关显著阈值
+    # --- E. 决策树、共振判定与 ATR 执行网格参数（[经验值·待验证]） ---
+    "action_fund_score_min": 62.0,      # [经验值·待验证] 触发买点/潜伏信号的最低基本面总分门槛
+    "near_ma_tolerance_pct": 3.0,       # [经验值·待验证] 距 MA120/60周线 <= 3% 视为临近买点锚
+    "watch_near_ma120_pct": 5.0,        # [经验值·待验证] 每日观点「临界潜伏盯盘」距 MA120 上限
+    "watch_near_wma60_pct": 6.0,        # [经验值·待验证] 每日观点「临界潜伏盯盘」距 60周线 上限
+    "overbought_ma120_dist_pct": 8.0,   # [经验值·待验证] 偏离 MA120 > 8% 且超买时触发禁追/转弱
+    "bb_buy_pct_b": 0.30,               # [经验值·待验证] 布林带 %B <= 0.30 视为波幅下沿买点
+    "bb_sell_pct_b": 0.85,              # [经验值·待验证] 布林带 %B >= 0.85 视为波幅上沿过热
+    "vwap_buy_dist_pct": 1.5,           # [经验值·待验证] 距 20日 VWAP <= 1.5% 视为贴近机构成本区
+    "vwap_sell_dist_pct": 3.0,          # [经验值·待验证] 高于 20日 VWAP >= 3.0% 视为短线正偏离
+    "atr_stagger_step2_mult": 1.5,      # [经验值·待验证] 第2批低吸步长 = 1.5×ATR
+    "atr_stagger_step3_mult": 3.0,      # [经验值·待验证] 第3批极端低吸步长 = 3.0×ATR
+    "atr_stop_mult": 2.0,               # [经验值·待验证] 风控参考止损距 = 2.0×ATR
+    "atr_target_mult": 4.0,             # [经验值·待验证] ATR 最小波段目标 = 4.0×ATR
+    "atr_fallback_pct": 0.02,           # [工程兜底] ATR 缺失时按 2% 日波幅兜底
+
+    # --- F. 银行/红利与大盘跷跷板参数 ---
+    "seesaw_corr_window": 60,           # [经验值·待验证] 60日（约一季度）滚动相关系数主窗口
+    "seesaw_corr_mid_window": 120,      # [经验值·待验证] 120日（半年）滚动相关系数
+    "seesaw_corr_long_window": 250,     # [经验值·待验证] 250日（一年）滚动相关系数
+    "seesaw_neg_threshold": -0.15,      # [经验值·待验证] 负相关显著阈值
+    "seesaw_sig_move_pct": 0.006,       # [经验值·待验证] 大盘显著波动日门槛 |涨跌| >= 0.6%
+    "seesaw_down_day_pct": -0.005,      # [经验值·待验证] 大盘显著下跌日门槛 <= -0.5%
+
+    # --- G. 组合定权与默认演示本金参数 ---
+    "default_portfolio_capital_rmb": 500_000.0,  # [默认演示值] 默认组合总本金 50 万元
+    "default_annual_contribution_rmb": 100_000.0,# [默认演示值] 复利推演默认年新增投入 10 万元
+    "default_annual_expense_rmb": 120_000.0,     # [默认演示值] 复利推演默认年生活支出 12 万元
+    "broad_index_est_div_yield_pct": 2.4,        # [经验值·待验证] 方案B/C 沪深300ETF 估算股息率 (%)
+    "portfolio_max_per_sector": 2,               # [经验值·待验证] 单行业最多入选标的数量（分散风险）
+    "portfolio_top_soe_count": 7,                # [经验值·待验证] 核心央国企桶最多入选只数
+    "portfolio_top_bond_count": 2,               # [经验值·待验证] 防御债基桶最多入选只数
+    "portfolio_atr_min_pct": 0.8,                # [经验值·待验证] ATR 倒数定权下限夹紧，防低波单一标的过度集中
+    "portfolio_atr_max_pct": 4.5,                # [经验值·待验证] ATR 倒数定权上限夹紧
+    "portfolio_atr_fallback_pct": 1.8,           # [工程兜底] 标的 ATR 缺失时默认值 (%)
+
+    # --- H. 2018–2026 历史回测参数（集中暴露，不隐匿经验假设！） ---
+    "backtest": {
+        "default_start_date": "2018-01-02",       # [业务窗口] 完整覆盖 2018 熊市至 2026 的多轮周期
+        "initial_capital_rmb": 1_000_000.0,       # [回测基准] 初始本金 100 万元
+        "initial_core_ratio": 0.75,               # [经验值·待验证] 初始建底仓比例 75%（预留 25% 现金泊入国债等低吸）
+        "max_swing_slot_ratio": 0.40,             # [经验值·待验证] 单只标的机动波段仓上限（占单槽位目标值）
+        "cash_park_cgb_ratio": 0.85,              # [经验值·待验证] 闲置现金泊入货基/短债近似为 10Y国债 × 0.85
+        "cash_park_floor_annual": 0.014,          # [经验值·待验证] 现金泊车年化收益下限 1.4%
+        "sharpe_rf_annual": 0.02,                 # [经验值·待验证] 夏普比率固定无风险利率 2.0%（待确认是否改用动态10Y国债）
+        "rebalance_interval_days": 5,             # [图2周K纪律] 每 5 个交易日（每周一次）评估波段与再平衡
+        "rsi_lookback_days": 12,                  # [经验值·待验证] 近期 RSI 极值记忆窗口（12交易日）
+        "rsi_hot_max12": 82.0,                    # [经验值·待验证] 回测波段止盈近期 RSI 过热确认线
+        "entry_spread_min": 2.2,                  # [经验值·待验证] 非超卖但 MACD 共振时回测入场最低利差 (%)
+        "knife_adx_threshold": 30.0,              # [经验值·待验证] 回测强空头防接飞刀 ADX 线（高于实盘 25.0，待确认统一）
+        "min_cash_reserve_ratio": 0.05,           # [经验值·待验证] 低于 5% 现金停止新增波段建仓
+        "min_cash_after_buy_ratio": 0.04,         # [经验值·待验证] 买入后至少留 4% 流动性垫底
+        "min_order_equity_ratio": 0.015,          # [经验值·待验证] 单笔波段最小下单额（总净值 1.5%）
+        "reinvest_cash_trigger_ratio": 0.16,      # [经验值·待验证] 现金超过 16% 时触发股息/差价自动复投
+        "reinvest_keep_cash_ratio": 0.10,         # [经验值·待验证] 复投后保留 10% 国债/货基安全垫
+        "reinvest_top_n": 2,                      # [经验值·待验证] 每次复投平均分配给最便宜高利差前 2 只
+        "hit_rate_dedup_days": 20,                # [经验值·待验证] 历史买点胜率统计去重冷却期（20交易日）
+    },
 }
 
 # 图2 第6节：三种经典资金分配思路模板（聚焦央国企大企业 + 红利ETF + 唯一民企龙头美的）
@@ -212,3 +309,29 @@ ALLOCATION_PLANS = {
         },
     },
 }
+
+
+def validate_strategy_config(cfg: Dict = STRATEGY_CONFIG) -> None:
+    """关键策略参数边界与一致性校验，避免权重失衡或阈值倒挂静默生效。"""
+    w_sum = sum(cfg["weights"].values())
+    if abs(w_sum - 1.0) > 1e-6:
+        raise ValueError(f"STRATEGY_CONFIG['weights'] must sum to 1.0, got {w_sum:.6f}")
+    if not (0 < cfg["rsi_severe_oversold"] < cfg["rsi_oversold"] < cfg["rsi_neutral"] < cfg["rsi_overbought"] < cfg["rsi_severe_overbought"] < 100):
+        raise ValueError("RSI thresholds must be strictly ordered inside (0, 100)")
+    if not (0 < cfg["spread_min_pass"] < cfg["spread_good"] < cfg["spread_excellent"] < cfg["spread_target_deep"]):
+        raise ValueError("Dividend-bond spread thresholds must be strictly ordered")
+    if not (0 < cfg["dividend_tax_short_days"] < cfg["dividend_tax_mid_days"]):
+        raise ValueError("FIFO tax holding day brackets must satisfy 0 < short < mid")
+    for k in ("dividend_tax_lt_30d", "dividend_tax_30d_1y", "dividend_tax_gt_1y", "commission_rate", "stamp_duty_sell"):
+        if not (0.0 <= cfg[k] <= 1.0):
+            raise ValueError(f"Rate {k} out of bounds [0, 1]: {cfg[k]}")
+    if not (1.0 <= cfg["special_dividend_cap_mult"] <= cfg["special_dividend_spike_mult"]):
+        raise ValueError("special_dividend_cap_mult must be in [1.0, special_dividend_spike_mult]")
+    for pid, plan in ALLOCATION_PLANS.items():
+        bsum = sum(plan["buckets"].values())
+        if abs(bsum - 1.0) > 1e-6:
+            raise ValueError(f"Allocation plan {pid} buckets must sum to 1.0, got {bsum:.6f}")
+
+
+validate_strategy_config(STRATEGY_CONFIG)
+

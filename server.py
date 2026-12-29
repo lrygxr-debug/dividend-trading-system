@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from build_dashboard import build_dashboard, pack_report_for_ui
+from config.stock_pool import STRATEGY_CONFIG
 from engine.tax_and_position import compute_fifo_tax_impact, simulate_dividend_freedom
 from pipeline import OUTPUT_DIR, run_full_pipeline
 
@@ -59,7 +60,7 @@ def get_viewpoint() -> JSONResponse:
 
 
 @app.post("/api/refresh")
-def refresh_report(capital: float = Query(500000.0, gt=0)) -> JSONResponse:
+def refresh_report(capital: float = Query(STRATEGY_CONFIG["default_portfolio_capital_rmb"], gt=0)) -> JSONResponse:
     report = run_full_pipeline(force_refresh=True, total_capital=capital, run_backtest=True)
     build_dashboard(report=report)
     return JSONResponse(content=pack_report_for_ui(report))
@@ -76,9 +77,9 @@ def get_stock(code: str) -> JSONResponse:
 
 @app.get("/api/simulate-freedom")
 def api_simulate_freedom(
-    initial_capital: float = Query(500000.0, gt=0),
-    annual_contribution: float = Query(100000.0, ge=0),
-    target_annual_expense: float = Query(120000.0, gt=0),
+    initial_capital: float = Query(STRATEGY_CONFIG["default_portfolio_capital_rmb"], gt=0),
+    annual_contribution: float = Query(STRATEGY_CONFIG["default_annual_contribution_rmb"], ge=0),
+    target_annual_expense: float = Query(STRATEGY_CONFIG["default_annual_expense_rmb"], gt=0),
     dividend_yield_pct: float = Query(4.8, gt=0, le=20),
     dividend_growth_pct: float = Query(3.0, ge=-5, le=15),
     swing_alpha_pct: float = Query(2.0, ge=0, le=15),

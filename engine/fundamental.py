@@ -89,10 +89,11 @@ def compute_historical_dividend_yield_series(
     closes_np = merged["close"].values
     ttm_dps_out = np.zeros(len(merged), dtype=float)
 
-    window_ns = np.timedelta64(540, "D")  # 兼容中报预披露跨期（保留上一完整财年中报+年报槽位，严格按slot去重防双算）
+    lookback_days = STRATEGY_CONFIG["ttm_dividend_lookback_days"]
+    window_ns = np.timedelta64(lookback_days, "D")  # 兼容中报预披露跨期（保留上一完整财年中报+年报槽位，严格按slot去重防双算）
 
     for i, cur_dt in enumerate(dates_np):
-        # 找出 cur_dt 之前 420 天内的分红事件
+        # 找出 cur_dt 之前 lookback_days 天内的分红事件
         idx_end = np.searchsorted(ex_dates, cur_dt, side="right")
         if idx_end == 0:
             continue
@@ -242,7 +243,7 @@ def analyze_fundamental_and_spread(
         s10 = spread_df.copy()
 
     # 有效股息率（剔除上市首年尚无除息记录的0值期）
-    valid_s10 = s10[s10["div_yield"] > 0.05]
+    valid_s10 = s10[s10["div_yield"] > STRATEGY_CONFIG["min_valid_div_yield_pct"]]
     if valid_s10.empty:
         valid_s10 = s10
 
@@ -323,12 +324,14 @@ def analyze_fundamental_and_spread(
     # ==================================================================
     # 权重重构：股息率 − 十年国债收益率差值为第一核心（搭配大企业央国企优先级）
     # ==================================================================
-    special_dividend_spike = bool(div_yield_10y_avg > 0 and cur_div_yield > div_yield_10y_avg * 1.75)
-    # 若含一次性高额特别分红，用 1.5x 十年均息封顶计算有效股息率，防单年异常值干扰排位
-    eff_div_yield = min(cur_div_yield, div_yield_10y_avg * 1.5) if special_dividend_spike else cur_div_yield
+    spike_mult = STRATEGY_CONFIG["special_dividend_spike_mult"]
+    cap_mult = STRATEGY_CONFIG["special_dividend_cap_mult"]
+    special_dividend_spike = bool(div_yield_10y_avg > 0 and cur_div_yield > div_yield_10y_avg * spike_mult)
+    # [经验值·待验证] 若含一次性高额特别分红，按 cap_mult × 十年均息封顶，防单年异常值干扰排位
+    eff_div_yield = min(cur_div_yield, div_yield_10y_avg * cap_mult) if special_dividend_spike else cur_div_yield
     eff_cur_spread = eff_div_yield - latest_cgb_10y
 
-    # 1) 股债利差核心分 spread_score（0–100，在总决策中独占 45% 第一权重！）
+    # 1) 股债利差核心分 spread_score（0–100，[经验值·待验证] 线性映射区间 [0.5%, 4.5%]，子权重 38/32/18/7/5）
     sp_cur = float(np.clip((eff_cur_spread - 0.5) / 4.0 * 38.0, 0.0, 38.0))          # 当前股债利差（38分）
     sp_10y = float(np.clip((spread_10y_avg_vs_now_cgb - 0.5) / 4.0 * 32.0, 0.0, 32.0))  # 10年均息减现国债（32分）
     sp_pct = float(np.clip(spread_pct / 100.0 * 18.0, 0.0, 18.0))                    # 10年历史利差分位（18分）
@@ -337,7 +340,7 @@ def analyze_fundamental_and_spread(
     sp_stb = float(np.clip((1.0 - min(cv, 0.8)) / 0.8 * 5.0, 1.0, 5.0))              # 股息稳定性（5分）
     spread_score = round(sp_cur + sp_10y + sp_pct + sp_con + sp_stb, 1)
 
-    # 2) 企业质量与大企业央国企护城河分 quality_score（0–100，占总决策 22%）
+    # 2) 企业质量与大企业央国企护城河分 quality_score（0–100，[经验值·待验证] ROE/FCF 40 + 央企市值 30 + 政策估值 30）
     # - ROE 与自由现金流底气（40分）
     if asset.asset_type == "dividend_etf":
         q_roe_fcf = 34.0

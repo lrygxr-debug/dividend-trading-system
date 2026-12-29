@@ -14,7 +14,7 @@ from typing import Any, Dict, List
 import numpy as np
 import pandas as pd
 
-from config.stock_pool import STOCK_POOL, STRATEGY_CONFIG
+from config.stock_pool import DATA_FETCH_CONFIG, STOCK_POOL, STRATEGY_CONFIG
 from data.fetcher import MarketDataFetcher
 from engine.backtest import compute_signal_hit_rate_stats, run_portfolio_backtest
 from engine.commentary import (
@@ -106,7 +106,7 @@ def _sanitize_for_json(obj: Any) -> Any:
 
 def run_full_pipeline(
     force_refresh: bool = False,
-    total_capital: float = 500000.0,
+    total_capital: float = STRATEGY_CONFIG["default_portfolio_capital_rmb"],
     run_backtest: bool = True,
 ) -> Dict[str, Any]:
     """执行完整分析流程并落盘 JSON + Markdown 报告。"""
@@ -145,7 +145,7 @@ def run_full_pipeline(
         ],
     }
 
-    # 3. 逐一分析 31 只选股池标的
+    # 3. 逐一分析精选池全部标的
     analyzed_assets: List[Dict[str, Any]] = []
     for asset in STOCK_POOL:
         qfq = klines_qfq.get(asset.code)
@@ -187,8 +187,8 @@ def run_full_pipeline(
                 "historical_hit_rate": hit_stats,
                 "tax_scenarios": tax_scenarios,
                 "charts": {
-                    "daily": _export_kline_series(daily_ind, max_bars=180),
-                    "weekly": _export_kline_series(weekly_ind, max_bars=120),
+                    "daily": _export_kline_series(daily_ind, max_bars=DATA_FETCH_CONFIG["kline_export_daily_bars"]),
+                    "weekly": _export_kline_series(weekly_ind, max_bars=DATA_FETCH_CONFIG["kline_export_weekly_bars"]),
                 },
             }
         )
@@ -199,8 +199,8 @@ def run_full_pipeline(
     avg_pool_yield = float(np.mean([a["fundamental"]["current_div_yield"] for a in equity_assets])) if equity_assets else 4.8
     freedom_sim = simulate_dividend_freedom(
         initial_capital=total_capital,
-        annual_contribution=100000.0,
-        target_annual_expense=120000.0,
+        annual_contribution=STRATEGY_CONFIG["default_annual_contribution_rmb"],
+        target_annual_expense=STRATEGY_CONFIG["default_annual_expense_rmb"],
         dividend_yield_pct=round(avg_pool_yield, 2),
         dividend_growth_pct=3.0,
         swing_alpha_pct=2.0,
@@ -245,6 +245,8 @@ def run_full_pipeline(
     below_wma60_list = []
     oversold_list = []
     overbought_list = []
+    rsi_os = STRATEGY_CONFIG["rsi_oversold"]
+    rsi_ob = STRATEGY_CONFIG["rsi_overbought"]
     for a in equity_assets:
         ac = a["signal"]["action_code"]
         action_counts[ac] = action_counts.get(ac, 0) + 1
@@ -253,9 +255,9 @@ def run_full_pipeline(
         if d.get("available"):
             if d["ma"]["below_ma120"]:
                 below_ma120_list.append(a["asset"]["code"])
-            if d["rsi"]["rsi6"] < 20.0:
+            if d["rsi"]["rsi6"] < rsi_os:
                 oversold_list.append(a["asset"]["code"])
-            if d["rsi"]["rsi6"] > 80.0:
+            if d["rsi"]["rsi6"] > rsi_ob:
                 overbought_list.append(a["asset"]["code"])
         if w.get("available") and w["ma"].get("below_ma60"):
             below_wma60_list.append(a["asset"]["code"])

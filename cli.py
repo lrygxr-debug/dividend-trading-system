@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from config.stock_pool import STRATEGY_CONFIG
 from pipeline import run_full_pipeline
 
 
@@ -82,7 +83,12 @@ def print_stock_detail(item: dict) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="红利股交易系统命令行扫描与回测工具")
     parser.add_argument("--refresh", action="store_true", help="强制从实时接口重新拉取全量行情与财务数据")
-    parser.add_argument("--capital", type=float, default=500000.0, help="组合总资金（人民币，默认500000）")
+    parser.add_argument(
+        "--capital",
+        type=float,
+        default=STRATEGY_CONFIG["default_portfolio_capital_rmb"],
+        help="组合总资金（人民币，默认读取配置 500000）",
+    )
     parser.add_argument("--no-backtest", action="store_true", help="跳过2018-2026历史回测以加快单次扫描")
     parser.add_argument("--stock", type=str, default="", help="输出指定6位代码的深度诊断详情（如 601398）")
     parser.add_argument("--viewpoint", action="store_true", help="打印当日实时股息对比与五大维度观点分析")

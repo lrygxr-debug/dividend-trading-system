@@ -471,9 +471,31 @@
         return;
       }
 
+      // ---- Single-Source Config from Backend ----
+      function getCfg() {
+        return (DATA && DATA.config) || {
+          spread_excellent: 3.0,
+          spread_good: 2.0,
+          spread_min_pass: 1.5,
+          special_dividend_cap_mult: 1.5,
+          rsi_oversold: 20,
+          rsi_overbought: 80,
+          etf_swing_min_pct: 10,
+          stock_swing_min_pct: 20,
+          dividend_tax_short_days: 30,
+          dividend_tax_mid_days: 365,
+          dividend_tax_lt_30d_pct: 20,
+          dividend_tax_30d_1y_pct: 10,
+          dividend_tax_gt_1y_pct: 0,
+          etf_round_trip_cost_pct: 0.05,
+          stock_round_trip_cost_pct: 0.10,
+          default_portfolio_capital_rmb: 500000,
+        };
+      }
+
       // ---- State ----
       let activeTab = 'dividend';
-      let targetSpreadPct = 3.0;
+      let targetSpreadPct = getCfg().spread_excellent;
       let divFilter = 'all_eq';
       let activeSectorFilter = null;
       let sortCol = 'priority';
@@ -483,7 +505,7 @@
       let drawerCode = null;
       let drawerTF = 'daily';
       let activePlanId = 'A_pure_dividend';
-      let allocCapitalWan = 50;
+      let allocCapitalWan = Math.round(getCfg().default_portfolio_capital_rmb / 10000);
       let quadPoints = [];
       let btCurvePts = [];
       let spreadHistPts = [];
@@ -715,10 +737,11 @@
             special: false,
           }));
         } else {
+          const capMult = getCfg().special_dividend_cap_mult;
           const cmpRows = vp.realtime_comparison || [];
           items = cmpRows.map(r => {
             const full = assetMap[r.code];
-            const effDy = r.special_dividend_spike ? Math.min(r.live_div_yield, r.div_yield_10y_avg * 1.5) : r.live_div_yield;
+            const effDy = r.special_dividend_spike ? Math.min(r.live_div_yield, r.div_yield_10y_avg * capMult) : r.live_div_yield;
             const effDps = (effDy / 100) * r.live_price;
             const targetP = effDps > 0 ? effDps / (targetYield / 100) : null;
             const gapPct = targetP ? ((targetP / r.live_price) - 1) * 100 : null;
@@ -1754,7 +1777,8 @@
 
         const plan = plans[activePlanId];
         if (!plan) return;
-        const scale = (allocCapitalWan * 10000) / 500000;
+        const baseCap = plan.base_capital_rmb || getCfg().default_portfolio_capital_rmb;
+        const scale = (allocCapitalWan * 10000) / baseCap;
         const estDiv = (plan.est_annual_dividend_rmb || 0) * scale;
 
         document.getElementById('alloc-cap-val').textContent = `${allocCapitalWan} 万`;
@@ -1796,6 +1820,7 @@
       }
 
       function updateFifoTaxCalc() {
+        const cfg = getCfg();
         const isEtf = document.getElementById('tax-type').value === 'etf';
         const days = Number(document.getElementById('tax-days').value);
         const gain = Number(document.getElementById('tax-gain').value);
@@ -1804,10 +1829,15 @@
         document.getElementById('tax-gain-val').textContent = `+${gain}%`;
         document.getElementById('tax-dy-val').textContent = `${dy.toFixed(1)}%`;
 
-        const taxRate = isEtf ? 0 : (days <= 30 ? 20 : (days <= 365 ? 10 : 0));
+        const taxRate = isEtf
+          ? 0
+          : (days <= cfg.dividend_tax_short_days
+              ? cfg.dividend_tax_lt_30d_pct
+              : (days <= cfg.dividend_tax_mid_days ? cfg.dividend_tax_30d_1y_pct : cfg.dividend_tax_gt_1y_pct));
         const taxDrag = dy * (taxRate / 100);
-        const netGain = gain - taxDrag - (isEtf ? 0.04 : 0.11);
-        const threshold = isEtf ? 10 : 20;
+        const roundTripFee = isEtf ? cfg.etf_round_trip_cost_pct : cfg.stock_round_trip_cost_pct;
+        const netGain = gain - taxDrag - roundTripFee;
+        const threshold = isEtf ? cfg.etf_swing_min_pct : cfg.stock_swing_min_pct;
         const ok = gain >= threshold;
 
         document.getElementById('tax-result-box').innerHTML = `

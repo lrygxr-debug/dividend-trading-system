@@ -17,6 +17,8 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
+from config.stock_pool import STRATEGY_CONFIG
+
 SNAPSHOT_DIR = Path(__file__).resolve().parent.parent / "data_cache" / "snapshots"
 
 
@@ -93,6 +95,15 @@ def build_realtime_comparison_and_viewpoints(
     avg_pool_dy = float(summary["avg_pool_div_yield"])
     avg_pool_sp = float(summary["avg_pool_spread"])
 
+    sp_excellent = STRATEGY_CONFIG["spread_excellent"]
+    sp_deep = STRATEGY_CONFIG["spread_target_deep"]
+    sp_good = STRATEGY_CONFIG["spread_good"]
+    rsi_os = STRATEGY_CONFIG["rsi_oversold"]
+    rsi_ob = STRATEGY_CONFIG["rsi_overbought"]
+    near_120_th = STRATEGY_CONFIG["watch_near_ma120_pct"]
+    near_w60_th = STRATEGY_CONFIG["watch_near_wma60_pct"]
+    cap_mult = STRATEGY_CONFIG["special_dividend_cap_mult"]
+
     eq_assets = [a for a in assets if not a["fundamental"].get("is_bond_cash")]
 
     # ------------------------------------------------------------------
@@ -122,16 +133,14 @@ def build_realtime_comparison_and_viewpoints(
         dy_vs_10y = round(live_dy - dy_10y, 2)
         sp_vs_pool = round(live_spread - avg_pool_sp, 2)
 
-        # 反推目标股债利差买入价：
-        #   - 稳健买点：股债利差达到 +3.0%（若存在特别分红，用 10年均息口径的稳定每股分红做保守估算）
-        #   - 极厚安全垫：股债利差达到 +3.5%
+        # 反推目标股债利差买入价（读取 STRATEGY_CONFIG 统一口径）
         eff_dy = float(f.get("effective_div_yield") or live_dy)
         steady_dps = (eff_dy / 100.0) * live_price if f.get("special_dividend_spike") else ttm_dps
         if steady_dps <= 0:
             steady_dps = (live_dy / 100.0) * live_price
 
-        target_p_30 = round(steady_dps / ((cgb_10y + 3.0) / 100.0), 2) if steady_dps > 0 else None
-        target_p_35 = round(steady_dps / ((cgb_10y + 3.5) / 100.0), 2) if steady_dps > 0 else None
+        target_p_30 = round(steady_dps / ((cgb_10y + sp_excellent) / 100.0), 2) if steady_dps > 0 else None
+        target_p_35 = round(steady_dps / ((cgb_10y + sp_deep) / 100.0), 2) if steady_dps > 0 else None
         gap_to_30_pct = round(((target_p_30 / live_price) - 1.0) * 100.0, 1) if target_p_30 and live_price > 0 else None
 
         ma120 = d["ma"]["sma120"] if d.get("available") else None
@@ -159,9 +168,9 @@ def build_realtime_comparison_and_viewpoints(
                 change_notes.append("今日新跌破120日半年线！")
             if beloww60 and not pa.get("below_wma60"):
                 change_notes.append("今日新跌破60周线！")
-            if rsi6 is not None and rsi6 < 20 and (pa.get("rsi6") is None or pa["rsi6"] >= 20):
+            if rsi6 is not None and rsi6 < rsi_os and (pa.get("rsi6") is None or pa["rsi6"] >= rsi_os):
                 change_notes.append(f"今日新触发RSI超卖({rsi6})！")
-            if rsi6 is not None and rsi6 > 80 and (pa.get("rsi6") is None or pa["rsi6"] <= 80):
+            if rsi6 is not None and rsi6 > rsi_ob and (pa.get("rsi6") is None or pa["rsi6"] <= rsi_ob):
                 change_notes.append(f"今日新进入RSI超买区({rsi6})！")
 
         if change_notes:
@@ -180,13 +189,13 @@ def build_realtime_comparison_and_viewpoints(
         # 实时估值性价比标签
         if f.get("special_dividend_spike"):
             val_tag = "特别分红失真·按10Y均息看"
-        elif live_spread >= 3.0 and dy_vs_10y >= 0:
+        elif live_spread >= sp_excellent and dy_vs_10y >= 0:
             val_tag = "高利差 + 高于10年均息（极佳）"
-        elif live_spread >= 3.0:
-            val_tag = "厚股债利差（≥3%）"
-        elif live_spread >= 2.0 and dy_vs_10y >= 0:
+        elif live_spread >= sp_excellent:
+            val_tag = f"厚股债利差（≥{sp_excellent:.0f}%）"
+        elif live_spread >= sp_good and dy_vs_10y >= 0:
             val_tag = "稳健利差 + 历史偏便宜"
-        elif live_spread >= 2.0:
+        elif live_spread >= sp_good:
             val_tag = "合理收息区间"
         else:
             val_tag = "利差偏薄·等待回调"
@@ -274,12 +283,12 @@ def build_realtime_comparison_and_viewpoints(
     # ------------------------------------------------------------------
     # 3a) 宏观与股债性价比总观点
     above_10y_cnt = sum(1 for r in comparison_rows if r["dy_vs_10y_avg"] > 0 and not r["special_dividend_spike"])
-    thick_spread_cnt = sum(1 for r in comparison_rows if r["effective_spread"] >= 3.0)
+    thick_spread_cnt = sum(1 for r in comparison_rows if r["effective_spread"] >= sp_excellent)
     cgb_avg10 = float(treasury.get("avg_10y_over_10yr") or 2.76)
 
-    if avg_pool_sp >= 3.0:
+    if avg_pool_sp >= sp_excellent:
         macro_stance = "红利资产战略配置性价比极高，坚持底仓吃息 + 逢回调分批吸纳"
-    elif avg_pool_sp >= 2.2:
+    elif avg_pool_sp >= sp_good + 0.2:
         macro_stance = "红利资产具备扎实安全垫，精选高利差央国企并在120日/60周线下方低吸"
     else:
         macro_stance = "整体股债利差收窄，严控追高节奏，耐心等待回调"
@@ -290,7 +299,7 @@ def build_realtime_comparison_and_viewpoints(
         "stance": macro_stance,
         "points": [
             f"今日中国10年期国债收益率报 {cgb_10y:.4f}%（显著低于近10年均值 {cgb_avg10:.2f}%），低利率环境持续强化高股息央国企的「类永续债」替代价值。",
-            f"精选19只红利权益实时平均股息率 {avg_pool_dy:.2f}%，实时平均股债利差 +{avg_pool_sp:.2f}%；其中 {thick_spread_cnt} 只有效股债利差 ≥ +3.0%，{above_10y_cnt} 只当前股息率高于自身近10年均值（历史上仍属偏便宜区间）。",
+            f"精选{len(comparison_rows)}只红利权益实时平均股息率 {avg_pool_dy:.2f}%，实时平均股债利差 +{avg_pool_sp:.2f}%；其中 {thick_spread_cnt} 只有效股债利差 ≥ +{sp_excellent:.1f}%，{above_10y_cnt} 只当前股息率高于自身近10年均值（历史上仍属偏便宜区间）。",
             "核心逻辑提醒：红利投资以「股息率 − 十年国债收益率（权重45%）」为第一性原理，只要股债利差厚实、央国企分红承诺稳定，短期价格波动反而是以更高股息率攒股本的机会。",
         ],
     }
@@ -335,22 +344,22 @@ def build_realtime_comparison_and_viewpoints(
     # 3c) 今日核心买点与临界潜伏名单观点
     buy_now = [r for r in comparison_rows if r["action_code"] in ("STRONG_BUY", "LEFT_ACCUMULATE")]
     buy_now.sort(key=lambda r: (r["composite_score"] or 0), reverse=True)
-    # 距离跌破 120日线 或 60周线仅差 0% ~ +5% 的临界盯盘标的
+    # 距离跌破 120日线 或 60周线仅差 watch_near_* 的临界盯盘标的
     near_trigger = [
         r for r in comparison_rows
         if r["action_code"] not in ("STRONG_BUY", "LEFT_ACCUMULATE", "AVOID_OVERBOUGHT")
         and (
-            (r["dist_ma120_pct"] is not None and 0 <= r["dist_ma120_pct"] <= 5.0)
-            or (r["dist_wma60_pct"] is not None and 0 <= r["dist_wma60_pct"] <= 6.0)
+            (r["dist_ma120_pct"] is not None and 0 <= r["dist_ma120_pct"] <= near_120_th)
+            or (r["dist_wma60_pct"] is not None and 0 <= r["dist_wma60_pct"] <= near_w60_th)
         )
-        and r["effective_spread"] >= 2.0
+        and r["effective_spread"] >= sp_good
     ]
     near_trigger.sort(key=lambda r: min(r["dist_ma120_pct"] if r["dist_ma120_pct"] is not None else 99, r["dist_wma60_pct"] if r["dist_wma60_pct"] is not None else 99))
 
     opp_points = []
     if buy_now:
         for b in buy_now[:5]:
-            caution = "（短线RSI偏高，宜小步分批勿追急涨）" if (b["rsi6"] or 0) >= 75 else ""
+            caution = "（短线RSI偏高，宜小步分批勿追急涨）" if (b["rsi6"] or 0) >= (rsi_ob - 5.0) else ""
             opp_points.append(
                 f"【{b['action_label']}】{b['name']}({b['code']})：现价 ¥{b['live_price']}，即时股息率 {b['live_div_yield']:.2f}%（利差 +{b['live_spread']:.2f}%，利差分 {b['spread_score']}），"
                 f"距MA120 {b['dist_ma120_pct']:+.1f}% / 距60周线 {b['dist_wma60_pct']:+.1f}%{caution}。"
@@ -363,7 +372,7 @@ def build_realtime_comparison_and_viewpoints(
             f"{r['name']}(距MA120 {r['dist_ma120_pct']:+.1f}%，MA120参考价¥{r['ma120']})"
             for r in near_trigger[:4]
         )
-        opp_points.append(f"【明日临界潜伏盯盘名单】（距跌破买点线不足 5% 且利差 ≥ +2%）：{nt_str}。")
+        opp_points.append(f"【明日临界潜伏盯盘名单】（距跌破买点线不足 {near_120_th:.0f}% 且利差 ≥ +{sp_good:.0f}%）：{nt_str}。")
 
     opportunity_view = {
         "id": "opportunities",
@@ -398,7 +407,7 @@ def build_realtime_comparison_and_viewpoints(
     }
 
     # 3e) 风险警示、今日异动与高股息纪律
-    overbought_rows = [r for r in comparison_rows if (r["rsi6"] or 0) > 80]
+    overbought_rows = [r for r in comparison_rows if (r["rsi6"] or 0) > rsi_ob]
     spike_rows = [r for r in comparison_rows if r["special_dividend_spike"]]
     risk_points = []
     if daily_changes:
@@ -409,11 +418,11 @@ def build_realtime_comparison_and_viewpoints(
 
     if overbought_rows:
         ob_txt = "、".join(f"{r['name']}(RSI6={r['rsi6']})" for r in overbought_rows)
-        risk_points.append(f"【超买禁追区】{ob_txt} 已进入 RSI > 80 超买区，严禁追高；若持有波段机动仓且浮盈 ≥ 20% 配合 MACD 死叉可考虑做差价减仓。")
+        risk_points.append(f"【超买禁追区】{ob_txt} 已进入 RSI > {rsi_ob:.0f} 超买区，严禁追高；若持有波段机动仓且浮盈 ≥ {STRATEGY_CONFIG['stock_swing_min_pct']:.0f}% 配合 MACD 死叉可考虑做差价减仓。")
     if spike_rows:
         sp_txt = "、".join(f"{r['name']}(现息{r['live_div_yield']}% vs 10Y均{r['div_yield_10y_avg']}%)" for r in spike_rows)
-        risk_points.append(f"【防单年高息陷阱】{sp_txt} 含阶段性特别分红，系统已按 1.5×10年均息封顶测算真实安全垫。")
-    risk_points.append("【铁律复核】高股息主线是「攒股本吃免税息」：红利ETF波段空间 <10%、个股 <20% 一律不动；卖出遵循 FIFO 先入先出，务必守护 >12 个月 0% 免税底仓。")
+        risk_points.append(f"【防单年高息陷阱】{sp_txt} 含阶段性特别分红，系统已按 {cap_mult:.1f}×10年均息封顶测算真实安全垫。")
+    risk_points.append(f"【铁律复核】高股息主线是「攒股本吃免税息」：红利ETF波段空间 <{STRATEGY_CONFIG['etf_swing_min_pct']:.0f}%、个股 <{STRATEGY_CONFIG['stock_swing_min_pct']:.0f}% 一律不动；卖出遵循 FIFO 先入先出，务必守护 >12 个月 0% 免税底仓。")
 
     risk_view = {
         "id": "risk_discipline",

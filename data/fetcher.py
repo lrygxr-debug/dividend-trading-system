@@ -25,7 +25,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-from config.stock_pool import BENCHMARKS, STOCK_POOL, AssetSpec
+from config.stock_pool import BENCHMARKS, DATA_FETCH_CONFIG, STOCK_POOL, AssetSpec
 
 CACHE_DIR = Path(__file__).resolve().parent.parent / "data_cache"
 
@@ -36,20 +36,51 @@ HEADERS = {
     )
 }
 
-# 腾讯单次最多返回640根日K，按每段约2年（~490个交易日）分段拼接以保证10年无缺口
-KLINE_CHUNKS = [
-    ("2015-06-01", "2017-12-31"),
-    ("2018-01-01", "2020-06-30"),
-    ("2020-07-01", "2022-12-31"),
-    ("2023-01-01", "2025-06-30"),
-    ("2025-07-01", "2027-12-31"),
-]
+# 腾讯行情快照 (~分隔) 字段下标映射（来源：qt.gtimg.cn 固定协议格式）
+TENCENT_QUOTE_MIN_FIELDS = 47
+QT_IDX_NAME = 1
+QT_IDX_CODE = 2
+QT_IDX_PRICE = 3
+QT_IDX_PREV_CLOSE = 4
+QT_IDX_OPEN = 5
+QT_IDX_VOLUME = 6
+QT_IDX_QUOTE_TIME = 30
+QT_IDX_CHANGE = 31
+QT_IDX_CHANGE_PCT = 32
+QT_IDX_HIGH = 33
+QT_IDX_LOW = 34
+QT_IDX_TURNOVER_RATE = 38
+QT_IDX_PE_TTM = 39
+QT_IDX_MARKET_CAP_YI = 45
+QT_IDX_PB = 46
+
+
+def _build_kline_chunks() -> List[Tuple[str, str]]:
+    """腾讯单次最多返回 640 根日K，按每段约 2.5 年分段拼接，末端动态延伸至明年以免年份过期。"""
+    end_year = max(2027, datetime.now().year + 1)
+    chunks = [
+        ("2015-06-01", "2017-12-31"),
+        ("2018-01-01", "2020-06-30"),
+        ("2020-07-01", "2022-12-31"),
+        ("2023-01-01", "2025-06-30"),
+    ]
+    cur_start = "2025-07-01"
+    y = 2027
+    while y < end_year:
+        chunks.append((cur_start, f"{y}-12-31"))
+        cur_start = f"{y + 1}-01-01"
+        y += 2
+    chunks.append((cur_start, f"{end_year}-12-31"))
+    return chunks
+
+
+KLINE_CHUNKS = _build_kline_chunks()
 
 
 class MarketDataFetcher:
     """并发拉取并本地缓存 A股红利池 10 年全量数据。"""
 
-    def __init__(self, cache_dir: Optional[Path] = None, max_workers: int = 8):
+    def __init__(self, cache_dir: Optional[Path] = None, max_workers: int = DATA_FETCH_CONFIG["default_max_workers"]):
         self.cache_dir = Path(cache_dir) if cache_dir else CACHE_DIR
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         (self.cache_dir / "klines_qfq").mkdir(exist_ok=True)
@@ -61,16 +92,21 @@ class MarketDataFetcher:
         self.session = requests.Session()
         self.session.headers.update(HEADERS)
 
-    def _get_json(self, url: str, params: Optional[Dict[str, Any]] = None, retries: int = 3) -> Dict[str, Any]:
+    def _get_json(
+        self,
+        url: str,
+        params: Optional[Dict[str, Any]] = None,
+        retries: int = DATA_FETCH_CONFIG["http_max_retries"],
+    ) -> Dict[str, Any]:
         last_err: Optional[Exception] = None
         for attempt in range(retries):
             try:
-                resp = self.session.get(url, params=params, timeout=15)
+                resp = self.session.get(url, params=params, timeout=DATA_FETCH_CONFIG["http_timeout_sec"])
                 resp.raise_for_status()
                 return resp.json()
             except Exception as exc:
                 last_err = exc
-                time.sleep(0.4 * (attempt + 1))
+                time.sleep(DATA_FETCH_CONFIG["http_retry_backoff_sec"] * (attempt + 1))
         raise RuntimeError(f"HTTP GET JSON failed for {url}: {last_err}")
 
     # ------------------------------------------------------------------
@@ -85,14 +121,15 @@ class MarketDataFetcher:
 
         rows: List[Dict[str, Any]] = []
         url = "https://datacenter-web.eastmoney.com/api/data/v1/get"
-        for page in range(1, 8):
+        start_dt = DATA_FETCH_CONFIG["treasury_start_date"]
+        for page in range(1, DATA_FETCH_CONFIG["eastmoney_treasury_max_pages"] + 1):
             data = self._get_json(
                 url,
                 params={
                     "reportName": "RPTA_WEB_TREASURYYIELD",
                     "columns": "SOLAR_DATE,EMM00588704,EMM00166462,EMM00166466,EMM00166469,EMM01276014",
                     "pageNumber": page,
-                    "pageSize": 500,
+                    "pageSize": DATA_FETCH_CONFIG["eastmoney_treasury_page_size"],
                     "sortColumns": "SOLAR_DATE",
                     "sortTypes": -1,
                 },
@@ -103,7 +140,7 @@ class MarketDataFetcher:
                 break
             for item in batch:
                 dt = str(item.get("SOLAR_DATE", ""))[:10]
-                if dt < "2015-01-01":
+                if dt < start_dt:
                     continue
                 y10 = item.get("EMM00166466")
                 if y10 is None:
@@ -118,7 +155,7 @@ class MarketDataFetcher:
                         "spread_10y_2y": item.get("EMM01276014"),
                     }
                 )
-            if batch and str(batch[-1].get("SOLAR_DATE", ""))[:10] < "2015-01-01":
+            if batch and str(batch[-1].get("SOLAR_DATE", ""))[:10] < start_dt:
                 break
 
         df = pd.DataFrame(rows).drop_duplicates(subset=["date"]).sort_values("date").reset_index(drop=True)
@@ -165,10 +202,11 @@ class MarketDataFetcher:
                 return df
 
         url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+        max_bars = DATA_FETCH_CONFIG["tencent_max_bars_per_request"]
         all_bars: List[List[Any]] = []
         for start, end in KLINE_CHUNKS:
             adj_flag = adjust if adjust else ""
-            param = f"{tencent_symbol},day,{start},{end},640,{adj_flag}"
+            param = f"{tencent_symbol},day,{start},{end},{max_bars},{adj_flag}"
             try:
                 resp = self._get_json(url, params={"param": param})
                 sym_data = (resp.get("data") or {}).get(tencent_symbol) or {}
@@ -193,7 +231,9 @@ class MarketDataFetcher:
                 return df
 
         url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
-        param = f"{tencent_symbol},week,2015-06-01,2027-12-31,640,qfq"
+        max_bars = DATA_FETCH_CONFIG["tencent_max_bars_per_request"]
+        end_dt = KLINE_CHUNKS[-1][1]
+        param = f"{tencent_symbol},week,2015-06-01,{end_dt},{max_bars},qfq"
         resp = self._get_json(url, params={"param": param})
         sym_data = (resp.get("data") or {}).get(tencent_symbol) or {}
         bars = sym_data.get("qfqweek") or sym_data.get("week") or []
@@ -212,7 +252,7 @@ class MarketDataFetcher:
                 return json.load(f)
 
         symbols = [a.tencent_symbol for a in STOCK_POOL] + [b["tencent_symbol"] for b in BENCHMARKS.values()]
-        resp = self.session.get("https://qt.gtimg.cn/q=" + ",".join(symbols), timeout=15)
+        resp = self.session.get("https://qt.gtimg.cn/q=" + ",".join(symbols), timeout=DATA_FETCH_CONFIG["http_timeout_sec"])
         resp.raise_for_status()
 
         quotes: Dict[str, Dict[str, Any]] = {}
@@ -220,9 +260,9 @@ class MarketDataFetcher:
             if "~" not in line:
                 continue
             parts = line.split("~")
-            if len(parts) < 47:
+            if len(parts) < TENCENT_QUOTE_MIN_FIELDS:
                 continue
-            code = parts[2]
+            code = parts[QT_IDX_CODE]
 
             def _flt(idx: int) -> Optional[float]:
                 try:
@@ -233,20 +273,20 @@ class MarketDataFetcher:
 
             quotes[code] = {
                 "code": code,
-                "name": parts[1],
-                "price": _flt(3),
-                "prev_close": _flt(4),
-                "open": _flt(5),
-                "volume": _flt(6),
-                "change": _flt(31),
-                "change_pct": _flt(32),
-                "high": _flt(33),
-                "low": _flt(34),
-                "turnover_rate": _flt(38),
-                "pe_ttm": _flt(39),
-                "market_cap_yi": _flt(45),
-                "pb": _flt(46),
-                "quote_time": parts[30] if len(parts) > 30 else "",
+                "name": parts[QT_IDX_NAME],
+                "price": _flt(QT_IDX_PRICE),
+                "prev_close": _flt(QT_IDX_PREV_CLOSE),
+                "open": _flt(QT_IDX_OPEN),
+                "volume": _flt(QT_IDX_VOLUME),
+                "change": _flt(QT_IDX_CHANGE),
+                "change_pct": _flt(QT_IDX_CHANGE_PCT),
+                "high": _flt(QT_IDX_HIGH),
+                "low": _flt(QT_IDX_LOW),
+                "turnover_rate": _flt(QT_IDX_TURNOVER_RATE),
+                "pe_ttm": _flt(QT_IDX_PE_TTM),
+                "market_cap_yi": _flt(QT_IDX_MARKET_CAP_YI),
+                "pb": _flt(QT_IDX_PB),
+                "quote_time": parts[QT_IDX_QUOTE_TIME] if len(parts) > QT_IDX_QUOTE_TIME else "",
             }
 
         with open(cache_path, "w", encoding="utf-8") as f:
@@ -275,6 +315,8 @@ class MarketDataFetcher:
 
         # A股个股分红送转接口
         url = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+        div_unit = DATA_FETCH_CONFIG["dividend_per_10_shares_unit"]
+        div_start_dt = DATA_FETCH_CONFIG["dividend_start_date"]
         data = self._get_json(
             url,
             params={
@@ -282,7 +324,7 @@ class MarketDataFetcher:
                 "columns": "SECURITY_CODE,REPORT_DATE,EX_DIVIDEND_DATE,PRETAX_BONUS_RMB,BONUS_IT_RATIO,IMPL_PLAN_PROFILE,ASSIGN_PROGRESS",
                 "filter": f'(SECURITY_CODE="{asset.code}")',
                 "pageNumber": 1,
-                "pageSize": 60,
+                "pageSize": DATA_FETCH_CONFIG["eastmoney_dividend_page_size"],
                 "sortColumns": "REPORT_DATE",
                 "sortTypes": -1,
             },
@@ -294,12 +336,12 @@ class MarketDataFetcher:
             if not ex_dt:
                 continue
             ex_dt = str(ex_dt)[:10]
-            if ex_dt < "2014-01-01":
+            if ex_dt < div_start_dt:
                 continue
             pretax_10 = it.get("PRETAX_BONUS_RMB")
-            dps = float(pretax_10) / 10.0 if pretax_10 not in (None, "") else 0.0
+            dps = float(pretax_10) / div_unit if pretax_10 not in (None, "") else 0.0
             bonus_it = it.get("BONUS_IT_RATIO")
-            split_ratio = 1.0 + (float(bonus_it) / 10.0 if bonus_it not in (None, "") else 0.0)
+            split_ratio = 1.0 + (float(bonus_it) / div_unit if bonus_it not in (None, "") else 0.0)
             if dps <= 0 and split_ratio == 1.0:
                 continue
             rows.append(
@@ -322,9 +364,10 @@ class MarketDataFetcher:
 
     def _fetch_etf_dividends(self, code: str) -> pd.DataFrame:
         url = f"https://fundf10.eastmoney.com/fhsp_{code}.html"
-        resp = self.session.get(url, timeout=15)
+        resp = self.session.get(url, timeout=DATA_FETCH_CONFIG["http_timeout_sec"])
         resp.raise_for_status()
         html = resp.text
+        div_unit = DATA_FETCH_CONFIG["dividend_per_10_shares_unit"]
         m = re.search(r"<table[^>]*cfxq[^>]*>(.*?)</table>", html, re.S)
         rows = []
         if m:
@@ -339,7 +382,7 @@ class MarketDataFetcher:
                 m10 = re.search(r"每10份派现金([0-9.]+)元", desc)
                 m1 = re.search(r"每份派现金([0-9.]+)元", desc)
                 if m10:
-                    dps = float(m10.group(1)) / 10.0
+                    dps = float(m10.group(1)) / div_unit
                 elif m1:
                     dps = float(m1.group(1))
                 else:
@@ -373,6 +416,8 @@ class MarketDataFetcher:
             return payload
 
         url = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+        fin_page_size = DATA_FETCH_CONFIG["eastmoney_financial_page_size"]
+        rmb_per_yi = DATA_FETCH_CONFIG["rmb_per_yi"]
         fin_data = self._get_json(
             url,
             params={
@@ -380,7 +425,7 @@ class MarketDataFetcher:
                 "columns": "SECURITY_CODE,REPORT_DATE,ROEJQ,XSMLL,EPSJB,MGJYXJJE,TOTALOPERATEREVE,PARENTNETPROFIT",
                 "filter": f'(SECURITY_CODE="{asset.code}")',
                 "pageNumber": 1,
-                "pageSize": 28,
+                "pageSize": fin_page_size,
                 "sortColumns": "REPORT_DATE",
                 "sortTypes": -1,
             },
@@ -392,7 +437,7 @@ class MarketDataFetcher:
                 "columns": "SECURITY_CODE,REPORT_DATE,NETCASH_OPERATE,CONSTRUCT_LONG_ASSET",
                 "filter": f'(SECURITY_CODE="{asset.code}")',
                 "pageNumber": 1,
-                "pageSize": 28,
+                "pageSize": fin_page_size,
                 "sortColumns": "REPORT_DATE",
                 "sortTypes": -1,
             },
@@ -424,11 +469,11 @@ class MarketDataFetcher:
                 "gross_margin": round(float(row["XSMLL"]), 2) if row.get("XSMLL") is not None else None,
                 "eps": round(float(row["EPSJB"]), 4) if row.get("EPSJB") is not None else None,
                 "ocf_per_share": round(float(row["MGJYXJJE"]), 4) if row.get("MGJYXJJE") is not None else None,
-                "revenue_yi": round(float(row["TOTALOPERATEREVE"]) / 1e8, 2) if row.get("TOTALOPERATEREVE") is not None else None,
-                "net_profit_yi": round(float(net_profit) / 1e8, 2) if net_profit is not None else None,
-                "ocf_yi": round(float(ocf) / 1e8, 2) if ocf is not None else None,
-                "capex_yi": round(float(capex) / 1e8, 2) if capex is not None else None,
-                "fcf_yi": round(fcf / 1e8, 2) if fcf is not None else None,
+                "revenue_yi": round(float(row["TOTALOPERATEREVE"]) / rmb_per_yi, 2) if row.get("TOTALOPERATEREVE") is not None else None,
+                "net_profit_yi": round(float(net_profit) / rmb_per_yi, 2) if net_profit is not None else None,
+                "ocf_yi": round(float(ocf) / rmb_per_yi, 2) if ocf is not None else None,
+                "capex_yi": round(float(capex) / rmb_per_yi, 2) if capex is not None else None,
+                "fcf_yi": round(fcf / rmb_per_yi, 2) if fcf is not None else None,
                 "fcf_to_net_profit": fcf_to_np,
             }
             if latest is None:
@@ -438,7 +483,7 @@ class MarketDataFetcher:
 
         payload = {
             "code": asset.code,
-            "annual": annual[:7],  # 近7年年报
+            "annual": annual[:DATA_FETCH_CONFIG["annual_financial_years"]],
             "latest": latest,
         }
         with open(cache_path, "w", encoding="utf-8") as f:
@@ -446,7 +491,7 @@ class MarketDataFetcher:
         return payload
 
     # ------------------------------------------------------------------
-    # 6. 一键并发拉取全池 31 只标的 + 3 大指数 + 国债收益率
+    # 6. 一键并发拉取精选池全部标的 + 3 大指数 + 国债收益率
     # ------------------------------------------------------------------
     def fetch_all(self, force_refresh: bool = False) -> Dict[str, Any]:
         print(f"[{datetime.now().strftime('%H:%M:%S')}] 拉取中国10年期国债收益率曲线与实时行情快照...")

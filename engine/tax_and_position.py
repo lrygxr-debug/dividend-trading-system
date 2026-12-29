@@ -29,9 +29,9 @@ def dividend_tax_rate_by_days(holding_days: int, is_etf: bool = False) -> float:
     """
     if is_etf:
         return 0.0
-    if holding_days <= 30:
+    if holding_days <= STRATEGY_CONFIG["dividend_tax_short_days"]:
         return STRATEGY_CONFIG["dividend_tax_lt_30d"]
-    if holding_days <= 365:
+    if holding_days <= STRATEGY_CONFIG["dividend_tax_mid_days"]:
         return STRATEGY_CONFIG["dividend_tax_30d_1y"]
     return STRATEGY_CONFIG["dividend_tax_gt_1y"]
 
@@ -45,7 +45,7 @@ def compute_fifo_tax_impact(
     """计算给定持有时长与换手频率下的实际税后股息率与交易成本损耗。"""
     tax_rate = dividend_tax_rate_by_days(holding_days, is_etf=is_etf)
     after_tax_yield = pretax_dividend_yield * (1.0 - tax_rate)
-    # 估算双边交易成本（买入万2.5 + 卖出万2.5 + 个股印花税万5）
+    # 估算双边交易成本（买入佣金 + 卖出佣金 + 个股卖出印花税）
     round_trip_cost_pct = (
         (STRATEGY_CONFIG["commission_rate"] * 2.0 + (0.0 if is_etf else STRATEGY_CONFIG["stamp_duty_sell"]))
         * 100.0
@@ -53,12 +53,14 @@ def compute_fifo_tax_impact(
     annual_friction_pct = round_trip_cost_pct * annual_turnover
     net_yield = max(0.0, after_tax_yield - annual_friction_pct)
 
+    short_days = STRATEGY_CONFIG["dividend_tax_short_days"]
+    mid_days = STRATEGY_CONFIG["dividend_tax_mid_days"]
     if is_etf:
-        tip = "红利ETF不受个人持股期限补税影响，更适合偏低频（≥10%空间）周K波段。"
-    elif holding_days <= 30:
-        tip = "高税警告：持股≤30天卖出将按FIFO补缴20%红利税，强烈建议保留底仓跨过12个月免税期！"
-    elif holding_days <= 365:
-        tip = "中税提示：持股1–12个月卖出需按FIFO补缴10%红利税；波段空间不足20%时切勿折腾。"
+        tip = f"红利ETF不受个人持股期限补税影响，更适合偏低频（≥{STRATEGY_CONFIG['etf_swing_min_pct']:.0f}%空间）周K波段。"
+    elif holding_days <= short_days:
+        tip = f"高税警告：持股≤{short_days}天卖出将按FIFO补缴20%红利税，强烈建议保留底仓跨过12个月免税期！"
+    elif holding_days <= mid_days:
+        tip = f"中税提示：持股1–12个月卖出需按FIFO补缴10%红利税；波段空间不足{STRATEGY_CONFIG['stock_swing_min_pct']:.0f}%时切勿折腾。"
     else:
         tip = "最优免税状态：持股已满1年，享受0%红利税！做波段时仅动用额外机动仓，保护老底仓。"
 
@@ -74,7 +76,7 @@ def compute_fifo_tax_impact(
 
 def build_portfolio_allocations(
     analyzed_assets: List[Dict[str, Any]],
-    total_capital: float = 500000.0,
+    total_capital: float = STRATEGY_CONFIG["default_portfolio_capital_rmb"],
 ) -> Dict[str, Any]:
     """
     结合图2第六节三种资金分配思路 + 图3 ATR波动率倒数头寸规模管理，
@@ -86,12 +88,20 @@ def build_portfolio_allocations(
         "advanced_soe": [],
         "expert_private": [],
     }
+    latest_cgb_10y = None
     for item in analyzed_assets:
+        if latest_cgb_10y is None and item["fundamental"].get("current_cgb_10y") is not None:
+            latest_cgb_10y = float(item["fundamental"]["current_cgb_10y"])
         tier = item["asset"]["tier"]
         if tier in by_tier:
             by_tier[tier].append(item)
 
-    # 每个权益分层内部按「股债利差核心分(55%) + 大企业央国企质量(30%) + 综合分(15%)」选优，并按质量/ATR% 波动率倒数定权
+    max_per_sector = STRATEGY_CONFIG["portfolio_max_per_sector"]
+    atr_min = STRATEGY_CONFIG["portfolio_atr_min_pct"]
+    atr_max = STRATEGY_CONFIG["portfolio_atr_max_pct"]
+    atr_fallback = STRATEGY_CONFIG["portfolio_atr_fallback_pct"]
+
+    # 每个权益分层内部按「股债利差核心分(55%) + 大企业央国企质量(30%) + 综合分(15%)」[经验值]选优，并按质量/ATR% 波动率倒数定权
     def _pick_and_weight(candidates: List[Dict[str, Any]], max_n: int) -> List[Dict[str, Any]]:
         if not candidates:
             return []
@@ -104,12 +114,12 @@ def build_portfolio_allocations(
             ),
             reverse=True,
         )
-        # 优先保证同行业最多选 2 只以分散行业风险
+        # 优先保证同行业最多选 max_per_sector 只以分散行业风险
         picked: List[Dict[str, Any]] = []
         sector_cnt: Dict[str, int] = {}
         for x in ranked:
             sec = x["asset"]["sector"]
-            if sector_cnt.get(sec, 0) >= 2:
+            if sector_cnt.get(sec, 0) >= max_per_sector:
                 continue
             picked.append(x)
             sector_cnt[sec] = sector_cnt.get(sec, 0) + 1
@@ -118,8 +128,8 @@ def build_portfolio_allocations(
 
         raw_w = []
         for x in picked:
-            atr_pct = (x["signal"]["daily"].get("volatility") or {}).get("atr_pct") or 1.8
-            atr_pct = max(0.8, min(float(atr_pct), 4.5))
+            atr_pct = (x["signal"]["daily"].get("volatility") or {}).get("atr_pct") or atr_fallback
+            atr_pct = max(atr_min, min(float(atr_pct), atr_max))
             q = (
                 float(x["fundamental"].get("spread_score", 60.0)) * 0.65
                 + float(x["fundamental"].get("quality_score", 60.0)) * 0.35
@@ -143,10 +153,13 @@ def build_portfolio_allocations(
             )
         return result
 
-    top_bond = _pick_and_weight(by_tier["cash_bond"], 2)
+    top_bond = _pick_and_weight(by_tier["cash_bond"], STRATEGY_CONFIG["portfolio_top_bond_count"])
     top_etf = _pick_and_weight(by_tier["entry_etf"], 1)
-    top_soe = _pick_and_weight(by_tier["advanced_soe"], 7)
+    top_soe = _pick_and_weight(by_tier["advanced_soe"], STRATEGY_CONFIG["portfolio_top_soe_count"])
     top_priv = _pick_and_weight(by_tier["expert_private"], 1)
+
+    broad_idx_dy = STRATEGY_CONFIG["broad_index_est_div_yield_pct"]
+    broad_idx_spread = round(broad_idx_dy - latest_cgb_10y, 2) if latest_cgb_10y is not None else 0.85
 
     plans_out: Dict[str, Any] = {}
     for plan_id, plan in ALLOCATION_PLANS.items():
@@ -187,7 +200,7 @@ def build_portfolio_allocations(
         if buckets.get("broad_index", 0.0) > 0:
             bw = buckets["broad_index"]
             amt = total_capital * bw
-            weighted_yield += bw * 2.4
+            weighted_yield += bw * broad_idx_dy
             holdings.append(
                 {
                     "code": "510300",
@@ -198,8 +211,8 @@ def build_portfolio_allocations(
                     "amount_rmb": round(amt, 0),
                     "core_amount_rmb": round(amt * 0.7, 0),
                     "swing_amount_rmb": round(amt * 0.3, 0),
-                    "div_yield": 2.4,
-                    "spread": 0.85,
+                    "div_yield": broad_idx_dy,
+                    "spread": broad_idx_spread,
                     "action_label": "与银行红利跷跷板对冲",
                 }
             )
@@ -210,6 +223,7 @@ def build_portfolio_allocations(
             "id": plan_id,
             "name": plan["name"],
             "description": plan["description"],
+            "base_capital_rmb": float(total_capital),
             "buckets": {k: round(v * 100.0, 1) for k, v in buckets.items()},
             "expected_portfolio_yield_pct": round(weighted_yield, 2),
             "est_annual_dividend_rmb": round(est_annual_div, 0),
@@ -220,9 +234,9 @@ def build_portfolio_allocations(
 
 
 def simulate_dividend_freedom(
-    initial_capital: float = 500000.0,
-    annual_contribution: float = 100000.0,
-    target_annual_expense: float = 120000.0,
+    initial_capital: float = STRATEGY_CONFIG["default_portfolio_capital_rmb"],
+    annual_contribution: float = STRATEGY_CONFIG["default_annual_contribution_rmb"],
+    target_annual_expense: float = STRATEGY_CONFIG["default_annual_expense_rmb"],
     dividend_yield_pct: float = 4.8,
     dividend_growth_pct: float = 3.0,
     swing_alpha_pct: float = 2.0,

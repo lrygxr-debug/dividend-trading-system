@@ -12,6 +12,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from config.stock_pool import DATA_FETCH_CONFIG, STRATEGY_CONFIG
+
 ROOT = Path(__file__).resolve().parent
 OUTPUT_DIR = ROOT / "output"
 TEMPLATE_PATH = ROOT / "dashboard_template.html"
@@ -54,6 +56,8 @@ def pack_report_for_ui(report: Dict[str, Any]) -> Dict[str, Any]:
         ]
 
     assets_packed = []
+    daily_bars_n = DATA_FETCH_CONFIG["ui_pack_daily_bars"]
+    weekly_bars_n = DATA_FETCH_CONFIG["ui_pack_weekly_bars"]
     for a in report.get("assets", []):
         f = dict(a["fundamental"])
         if "spread_history_monthly" in f:
@@ -79,14 +83,36 @@ def pack_report_for_ui(report: Dict[str, Any]) -> Dict[str, Any]:
                 "seesaw": s,
                 "signal": a["signal"],
                 "hit": a.get("historical_hit_rate", {}),
-                "dc": _pack_bars((a.get("charts") or {}).get("daily", []), 120),
-                "wc": _pack_bars((a.get("charts") or {}).get("weekly", []), 80),
+                "dc": _pack_bars((a.get("charts") or {}).get("daily", []), daily_bars_n),
+                "wc": _pack_bars((a.get("charts") or {}).get("weekly", []), weekly_bars_n),
             }
         )
+
+    cfg = report.get("strategy_config") or STRATEGY_CONFIG
+    ui_config = {
+        "weights": cfg["weights"],
+        "spread_excellent": cfg["spread_excellent"],
+        "spread_good": cfg["spread_good"],
+        "spread_min_pass": cfg["spread_min_pass"],
+        "special_dividend_cap_mult": cfg["special_dividend_cap_mult"],
+        "rsi_oversold": cfg["rsi_oversold"],
+        "rsi_overbought": cfg["rsi_overbought"],
+        "etf_swing_min_pct": cfg["etf_swing_min_pct"],
+        "stock_swing_min_pct": cfg["stock_swing_min_pct"],
+        "dividend_tax_short_days": cfg["dividend_tax_short_days"],
+        "dividend_tax_mid_days": cfg["dividend_tax_mid_days"],
+        "dividend_tax_lt_30d_pct": round(cfg["dividend_tax_lt_30d"] * 100.0, 2),
+        "dividend_tax_30d_1y_pct": round(cfg["dividend_tax_30d_1y"] * 100.0, 2),
+        "dividend_tax_gt_1y_pct": round(cfg["dividend_tax_gt_1y"] * 100.0, 2),
+        "etf_round_trip_cost_pct": round(cfg["commission_rate"] * 2.0 * 100.0, 4),
+        "stock_round_trip_cost_pct": round((cfg["commission_rate"] * 2.0 + cfg["stamp_duty_sell"]) * 100.0, 4),
+        "default_portfolio_capital_rmb": cfg["default_portfolio_capital_rmb"],
+    }
 
     return {
         "as_of": report["as_of_date"],
         "generated_at": report.get("generated_at", ""),
+        "config": ui_config,
         "summary": report["summary"],
         "treasury": {
             k: v for k, v in report["treasury"].items() if k != "monthly_history"

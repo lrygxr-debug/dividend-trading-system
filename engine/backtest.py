@@ -35,9 +35,12 @@ class Lot:
 def _calc_perf_metrics(dates: List[str], equity: np.ndarray) -> Dict[str, Any]:
     if len(equity) < 20:
         return {}
+    bt_cfg = STRATEGY_CONFIG["backtest"]
+    td_yr = STRATEGY_CONFIG["trading_days_per_year"]
+    cal_yr = STRATEGY_CONFIG["calendar_days_per_year"]
     eq = np.asarray(equity, dtype=float)
     total_ret = (eq[-1] / eq[0] - 1.0) * 100.0
-    n_years = max(0.5, (pd.to_datetime(dates[-1]) - pd.to_datetime(dates[0])).days / 365.25)
+    n_years = max(0.5, (pd.to_datetime(dates[-1]) - pd.to_datetime(dates[0])).days / cal_yr)
     cagr = ((eq[-1] / eq[0]) ** (1.0 / n_years) - 1.0) * 100.0
 
     peak = np.maximum.accumulate(eq)
@@ -45,10 +48,10 @@ def _calc_perf_metrics(dates: List[str], equity: np.ndarray) -> Dict[str, Any]:
     max_dd = float(dd.min())
 
     daily_ret = np.diff(eq) / eq[:-1]
-    ann_vol = float(np.std(daily_ret) * np.sqrt(252) * 100.0)
-    rf_daily = 0.02 / 252.0
+    ann_vol = float(np.std(daily_ret) * np.sqrt(td_yr) * 100.0)
+    rf_daily = bt_cfg["sharpe_rf_annual"] / float(td_yr)
     excess = daily_ret - rf_daily
-    sharpe = float((np.mean(excess) / (np.std(excess) + 1e-12)) * np.sqrt(252))
+    sharpe = float((np.mean(excess) / (np.std(excess) + 1e-12)) * np.sqrt(td_yr))
     calmar = float(cagr / abs(max_dd)) if abs(max_dd) > 0.01 else 0.0
 
     return {
@@ -77,36 +80,39 @@ def compute_signal_hit_rate_stats(
     if qfq_df is None or len(qfq_df) < 260:
         return {"signal_count": 0, "win_rate_60d": None, "avg_ret_60d": None, "win_rate_120d": None, "avg_ret_120d": None}
 
+    bt_cfg = STRATEGY_CONFIG["backtest"]
     ind = compute_indicators(qfq_df)
     spread_df = compute_historical_dividend_yield_series(raw_df, div_df, treasury_df)
     m = pd.merge(ind, spread_df[["date", "spread"]], on="date", how="left")
     m["spread"] = m["spread"].ffill().fillna(0.0)
 
     # 严格向后对齐真实周K 60周线（零未来函数）
-    if weekly_df is not None and len(weekly_df) >= 60:
+    w_anchor = STRATEGY_CONFIG["weekly_ma_buy_anchor"]
+    if weekly_df is not None and len(weekly_df) >= w_anchor:
         w_ind = compute_indicators(weekly_df)[["date", "sma60"]].rename(columns={"sma60": "wma60"})
         w_ind["date_dt"] = pd.to_datetime(w_ind["date"])
         m["date_dt"] = pd.to_datetime(m["date"])
         m = pd.merge_asof(m.sort_values("date_dt"), w_ind[["date_dt", "wma60"]].sort_values("date_dt"), on="date_dt", direction="backward")
     else:
-        m["wma60"] = m["close"].rolling(300, min_periods=120).mean()
+        m["wma60"] = m["close"].rolling(w_anchor * 5, min_periods=STRATEGY_CONFIG["ma_buy_anchor"]).mean()
 
-    rsi6_min12 = m["rsi6"].rolling(12).min()
+    rsi6_min12 = m["rsi6"].rolling(bt_cfg["rsi_lookback_days"]).min()
     macd_turn = m["macd_golden_cross"] | (
         (m["macd_hist"] > m["macd_hist"].shift(1))
         & (m["macd_hist"].shift(1) <= m["macd_hist"].shift(2))
         & (m["macd_dif"] < 0)
     )
     below_anchor = (m["close"] < m["sma120"]) | (m["close"] < m["wma60"])
-    cond = below_anchor & (rsi6_min12 < 20.0) & macd_turn & (m["spread"] >= 1.5)
+    cond = below_anchor & (rsi6_min12 < STRATEGY_CONFIG["rsi_oversold"]) & macd_turn & (m["spread"] >= STRATEGY_CONFIG["spread_min_pass"])
 
     idxs = np.where(cond.values)[0]
-    # 去重：相邻20个交易日内的重复信号只计一次首次触发
+    # 去重：相邻冷却期内的重复信号只计一次首次触发
+    dedup_days = bt_cfg["hit_rate_dedup_days"]
     filtered: List[int] = []
     for ix in idxs:
         if ix < 130 or ix >= len(m) - 61:
             continue
-        if not filtered or (ix - filtered[-1]) >= 20:
+        if not filtered or (ix - filtered[-1]) >= dedup_days:
             filtered.append(int(ix))
 
     if not filtered:
@@ -134,8 +140,8 @@ def run_portfolio_backtest(
     dividends: Dict[str, pd.DataFrame],
     treasury_df: pd.DataFrame,
     selected_codes: Optional[List[str]] = None,
-    start_date: str = "2018-01-02",
-    initial_capital: float = 1_000_000.0,
+    start_date: str = STRATEGY_CONFIG["backtest"]["default_start_date"],
+    initial_capital: float = STRATEGY_CONFIG["backtest"]["initial_capital_rmb"],
     klines_week: Optional[Dict[str, pd.DataFrame]] = None,
 ) -> Dict[str, Any]:
     """
@@ -146,6 +152,14 @@ def run_portfolio_backtest(
       3. 红利ETF (510880) 买入持有（含分红复投）
       4. 沪深300基准 (000300)
     """
+    bt_cfg = STRATEGY_CONFIG["backtest"]
+    td_yr = STRATEGY_CONFIG["trading_days_per_year"]
+    rsi_os = STRATEGY_CONFIG["rsi_oversold"]
+    rsi_sos = STRATEGY_CONFIG["rsi_severe_oversold"]
+    rsi_ob = STRATEGY_CONFIG["rsi_overbought"]
+    short_tax_days = STRATEGY_CONFIG["dividend_tax_short_days"]
+    short_tax_rate = STRATEGY_CONFIG["dividend_tax_lt_30d"]
+
     # 默认选取跨行业覆盖完整10年历史（2016前上市）的10只央国企大企业 + 特例民企美的 + 红利ETF
     if selected_codes is None:
         selected_codes = [
@@ -161,7 +175,7 @@ def run_portfolio_backtest(
             "000333",  # 美的集团（唯一特例保留民企巨头）
         ]
 
-    # 以沪深300交易日历为主轴（2018-01-02 至今）
+    # 以沪深300交易日历为主轴（start_date 至今）
     hs300 = klines_qfq.get("000300")
     if hs300 is None or hs300.empty:
         return {"available": False, "error": "缺少沪深300基准数据"}
@@ -171,7 +185,7 @@ def run_portfolio_backtest(
     if len(dates) < 250:
         return {"available": False, "error": "回测区间数据不足"}
 
-    # 准备国债10Y日频映射（闲置现金按 10Y国债 × 0.85 估算货币/政金债ETF日息）
+    # 准备国债10Y日频映射（闲置现金按 10Y国债 × cash_park_cgb_ratio 估算货币/政金债ETF日息）
     tdf = treasury_df[["date", "yield_10y"]].copy()
     tdf["date_dt"] = pd.to_datetime(tdf["date"])
     cal_dt = pd.DataFrame({"date": dates, "date_dt": pd.to_datetime(dates)})
@@ -181,6 +195,9 @@ def run_portfolio_backtest(
     # 为每只标的预计算全量指标、股债利差、不复权价及除息日字典
     asset_data: Dict[str, Dict[str, Any]] = {}
     valid_codes: List[str] = []
+
+    rsi_lb = bt_cfg["rsi_lookback_days"]
+    w_anchor = STRATEGY_CONFIG["weekly_ma_buy_anchor"]
 
     for code in selected_codes:
         qfq = klines_qfq.get(code)
@@ -193,8 +210,8 @@ def run_portfolio_backtest(
 
         ind = compute_indicators(qfq)
         sp = compute_historical_dividend_yield_series(raw, div, treasury_df)
-        ind["rsi6_min12"] = ind["rsi6"].rolling(12).min()
-        ind["rsi6_max12"] = ind["rsi6"].rolling(12).max()
+        ind["rsi6_min12"] = ind["rsi6"].rolling(rsi_lb).min()
+        ind["rsi6_max12"] = ind["rsi6"].rolling(rsi_lb).max()
 
         merged = pd.merge(
             cal_dt[["date", "date_dt"]],
@@ -205,12 +222,12 @@ def run_portfolio_backtest(
 
         # 向后对齐真实 60 周线 (wma60)
         wk_df = (klines_week or {}).get(code)
-        if wk_df is not None and len(wk_df) >= 60:
+        if wk_df is not None and len(wk_df) >= w_anchor:
             w_ind = compute_indicators(wk_df)[["date", "sma60"]].rename(columns={"sma60": "wma60"})
             w_ind["date_dt"] = pd.to_datetime(w_ind["date"])
             merged = pd.merge_asof(merged, w_ind[["date_dt", "wma60"]].sort_values("date_dt"), on="date_dt", direction="backward")
         else:
-            merged["wma60"] = merged["close"].rolling(300, min_periods=120).mean()
+            merged["wma60"] = merged["close"].rolling(w_anchor * 5, min_periods=STRATEGY_CONFIG["ma_buy_anchor"]).mean()
 
         raw_m = pd.merge(cal_dt[["date"]], raw[["date", "close"]].rename(columns={"close": "raw_close"}), on="date", how="left").ffill().bfill()
         sp_m = pd.merge(cal_dt[["date"]], sp[["date", "spread", "div_yield"]], on="date", how="left").ffill().fillna(0.0)
@@ -243,7 +260,7 @@ def run_portfolio_backtest(
         return {"available": False, "error": "无有效标的进入回测"}
 
     # ==================================================================
-    # 策略1：本红利交易系统（核心底仓 65% 免税吃息 + 机动波段仓 35% 择时差价 + 国债泊车）
+    # 策略1：本红利交易系统（初始建仓 initial_core_ratio 底仓免税吃息 + 机动波段仓择时差价 + 国债泊车）
     # ==================================================================
     cash = float(initial_capital)
     lots: Dict[str, List[Lot]] = {c: [] for c in valid_codes}
@@ -271,11 +288,12 @@ def run_portfolio_backtest(
     # 策略3：红利ETF 510880 买入持有（含分红复投）
     etf_qfq = asset_data["510880"]["qfq_close"] if "510880" in asset_data else None
 
-    # 初始建仓（先建 75% 核心免税底仓，保留 25% 现金泊入国债等待 MA120 下 + RSI 超卖波段买点）
+    # 初始建仓（先建 initial_core_ratio 核心免税底仓，其余泊入国债等待 MA120/60周线 波段买点）
     d0_ts = pd.to_datetime(dates[0])
+    init_core_ratio = bt_cfg["initial_core_ratio"]
     for code in valid_codes:
         p0 = asset_data[code]["raw_close"][0]
-        target_core = (initial_capital / n_assets) * 0.75
+        target_core = (initial_capital / n_assets) * init_core_ratio
         buy_amt = target_core / (1.0 + comm)
         sh = buy_amt / p0
         lots[code].append(Lot(buy_date=d0_ts, shares=sh, cost_price=p0, bucket="core"))
@@ -286,14 +304,28 @@ def run_portfolio_backtest(
     etf_eq = np.zeros(len(dates), dtype=float)
     hs300_eq = initial_capital * (cal_df["close"].values / cal_df["close"].values[0])
 
+    rebal_step = bt_cfg["rebalance_interval_days"]
+    park_ratio = bt_cfg["cash_park_cgb_ratio"]
+    park_floor = bt_cfg["cash_park_floor_annual"]
+    rsi_hot_max12 = bt_cfg["rsi_hot_max12"]
+    entry_sp_min = bt_cfg["entry_spread_min"]
+    knife_adx_th = bt_cfg["knife_adx_threshold"]
+    max_swing_ratio = bt_cfg["max_swing_slot_ratio"]
+    min_cash_res = bt_cfg["min_cash_reserve_ratio"]
+    min_cash_after = bt_cfg["min_cash_after_buy_ratio"]
+    min_order_ratio = bt_cfg["min_order_equity_ratio"]
+    reinv_trigger = bt_cfg["reinvest_cash_trigger_ratio"]
+    reinv_keep = bt_cfg["reinvest_keep_cash_ratio"]
+    reinv_top_n = bt_cfg["reinvest_top_n"]
+
     # 逐日回测循环
     for i, dt_str in enumerate(dates):
         dt_ts = pd.to_datetime(dt_str)
         yr = dt_str[:4]
 
-        # 1) 闲置现金享受国债/货币ETF泊车收益（年化 = 当日10Y国债 * 0.85 / 252）
+        # 1) 闲置现金享受国债/货币ETF泊车收益（年化 = max(park_floor, 10Y国债 * park_ratio) / td_yr）
         if cash > 0:
-            daily_rf = max(0.014, (cgb_arr[i] / 100.0) * 0.85) / 252.0
+            daily_rf = max(park_floor, (cgb_arr[i] / 100.0) * park_ratio) / float(td_yr)
             cash *= (1.0 + daily_rf)
 
         # 2) 处理当日除息与送转股（策略1与策略2同步处理真实分红！）
@@ -317,7 +349,7 @@ def run_portfolio_backtest(
                     cash += net_div
                     total_div_received += net_div
                     total_div_tax_paid += tax_actual
-                    total_div_tax_saved_vs_short += (gross_div * (0.0 if is_etf else 0.20) - tax_actual)
+                    total_div_tax_saved_vs_short += (gross_div * (0.0 if is_etf else short_tax_rate) - tax_actual)
                     annual_dividends[yr] = annual_dividends.get(yr, 0.0) + net_div
 
                 if split_r > 1.0001:
@@ -344,7 +376,7 @@ def run_portfolio_backtest(
         cur_equity = cash + total_stock_val
 
         # 4) 每周执行一次周K级别波段与再平衡信号（图2：至少按周K级别考虑，不频繁折腾！）
-        is_rebalance_day = (i >= 5) and (i % 5 == 0)
+        is_rebalance_day = (i >= rebal_step) and (i % rebal_step == 0)
         if is_rebalance_day:
             target_slot_val = cur_equity / n_assets
 
@@ -362,10 +394,10 @@ def run_portfolio_backtest(
                 swing_gain_pct = (p_now / avg_swing_cost - 1.0) * 100.0
                 min_hold_days = min((dt_ts - l.buy_date).days for l in swing_lots)
 
-                # 止盈条件：波段浮盈 >= 20% (ETF 10%) + 近期RSI超买(>80) + MACD死叉/柱体走弱 + 避开30天内20%惩罚税
-                rsi_hot = (row["rsi6"] > 80.0) or (row["rsi6_max12"] > 82.0)
+                # 止盈条件：波段浮盈 >= 20% (ETF 10%) + 近期RSI超买 + MACD死叉/柱体走弱 + 避开30天内20%惩罚税
+                rsi_hot = (row["rsi6"] > rsi_ob) or (row["rsi6_max12"] > rsi_hot_max12)
                 macd_weak = bool(row["macd_death_cross"]) or (row["macd_dif"] < row["macd_dea"]) or (row["macd_hist"] < ad["ind"].iloc[i - 1]["macd_hist"])
-                if swing_gain_pct >= spec.swing_threshold_pct and rsi_hot and macd_weak and min_hold_days >= 31:
+                if swing_gain_pct >= spec.swing_threshold_pct and rsi_hot and macd_weak and min_hold_days >= (short_tax_days + 1):
                     sell_shares = sum(l.shares for l in swing_lots)
                     sell_fee = comm + (0.0 if spec.asset_type != "stock" else stamp)
                     proceeds = sell_shares * p_now * (1.0 - sell_fee)
@@ -400,33 +432,33 @@ def run_portfolio_backtest(
                 below_w60 = (not pd.isna(row["wma60"])) and (row["close"] < row["wma60"])
                 if not (below_120 or below_w60):
                     continue
-                rsi_oversold = (row["rsi6"] < 20.0) or (row["rsi6_min12"] < 20.0)
-                rsi_severe = row["rsi6"] < 10.0
+                rsi_oversold = (row["rsi6"] < rsi_os) or (row["rsi6_min12"] < rsi_os)
+                rsi_severe = row["rsi6"] < rsi_sos
                 macd_ok = (
                     bool(row["macd_golden_cross"])
                     or (row["macd_hist"] > prev_row["macd_hist"])
                     or (row["ema5"] > row["ema20"])
                 )
-                strong_fall = (row["adx14"] > 30.0) and (row["minus_di"] > row["plus_di"]) and not macd_ok
+                strong_fall = (row["adx14"] > knife_adx_th) and (row["minus_di"] > row["plus_di"]) and not macd_ok
                 spread_now = float(ad["spread"][i])
 
-                if (rsi_oversold or (spread_now >= 2.2 and macd_ok)) and (macd_ok or rsi_severe) and not strong_fall:
+                if (rsi_oversold or (spread_now >= entry_sp_min and macd_ok)) and (macd_ok or rsi_severe) and not strong_fall:
                     tag = "120日线+60周线双破" if (below_120 and below_w60) else ("跌破60周线" if below_w60 else "跌破120日线")
                     buy_candidates.append((spread_now + (0.6 if below_w60 else 0.0), code, tag, spread_now))
 
             buy_candidates.sort(reverse=True)
             for _, code, anchor_tag, spread_now in buy_candidates:
-                if cash < cur_equity * 0.05:
+                if cash < cur_equity * min_cash_res:
                     break
                 ad = asset_data[code]
                 spec = ad["spec"]
                 p_now = ad["raw_close"][i]
                 cur_swing_val = sum(l.shares for l in lots[code] if l.bucket == "swing") * p_now
-                max_swing_val = target_slot_val * 0.40
+                max_swing_val = target_slot_val * max_swing_ratio
                 room = max_swing_val - cur_swing_val
-                if room < cur_equity * 0.015:
+                if room < cur_equity * min_order_ratio:
                     continue
-                spend = min(cash - cur_equity * 0.04, room)
+                spend = min(cash - cur_equity * min_cash_after, room)
                 if spend <= 0:
                     continue
                 buy_shares = (spend / (1.0 + comm)) / p_now
@@ -446,19 +478,19 @@ def run_portfolio_backtest(
                         }
                     )
 
-            # 4c) 图2核心主线「赚差价与吃股息复投，买更多高股息资产」：保留约10%国债防御仓，超出部分复投至当前最便宜且高利差标的！
-            if cash > cur_equity * 0.16:
+            # 4c) 图2核心主线「赚差价与吃股息复投，买更多高股息资产」：保留约 reinv_keep 国债防御仓，超出部分复投至当前最便宜且高利差标的！
+            if cash > cur_equity * reinv_trigger:
                 def _reinv_score(c: str) -> float:
                     ad = asset_data[c]
                     row = ad["ind"].iloc[i]
                     sp_v = float(ad["spread"][i])
                     dist = ((row["close"] / row["sma120"]) - 1.0) * 100.0 if not pd.isna(row["sma120"]) else 0.0
                     w60_bonus = 1.2 if (not pd.isna(row["wma60"]) and row["close"] < row["wma60"]) else 0.0
-                    pen = -10.0 if row["rsi6"] > 80.0 else 0.0
+                    pen = -10.0 if row["rsi6"] > rsi_ob else 0.0
                     return sp_v - dist * 0.15 + w60_bonus + pen
 
-                ranked_reinv = sorted(valid_codes, key=_reinv_score, reverse=True)[:2]
-                reinv_total = cash - cur_equity * 0.10
+                ranked_reinv = sorted(valid_codes, key=_reinv_score, reverse=True)[:reinv_top_n]
+                reinv_total = cash - cur_equity * reinv_keep
                 for target_c in ranked_reinv:
                     p_now = asset_data[target_c]["raw_close"][i]
                     part = reinv_total / len(ranked_reinv)
@@ -479,7 +511,7 @@ def run_portfolio_backtest(
 
     # 采样每周净值曲线（供前端轻量渲染高清净值对比图）
     curve = []
-    step = 5
+    step = rebal_step
     for idx in range(0, len(dates), step):
         curve.append(
             {

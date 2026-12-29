@@ -36,15 +36,16 @@ def analyze_broad_market(klines_qfq: Dict[str, pd.DataFrame]) -> Dict[str, Any]:
             continue
         c = df["close"].astype(float)
         cur = float(c.iloc[-1])
+        ma_anchor = STRATEGY_CONFIG["ma_buy_anchor"]
         ma20 = float(c.rolling(20).mean().iloc[-1])
         ma50 = float(c.rolling(50).mean().iloc[-1])
-        ma120 = float(c.rolling(120).mean().iloc[-1])
+        ma120 = float(c.rolling(ma_anchor).mean().iloc[-1])
         ma200 = float(c.rolling(200).mean().iloc[-1]) if len(c) >= 200 else ma120
         ret_5d = (cur / float(c.iloc[-6]) - 1.0) * 100.0 if len(c) >= 6 else 0.0
         ret_20d = (cur / float(c.iloc[-21]) - 1.0) * 100.0 if len(c) >= 21 else 0.0
         ret_60d = (cur / float(c.iloc[-61]) - 1.0) * 100.0 if len(c) >= 61 else 0.0
-        rsi6 = float(_calc_rsi_simple(c, 6).iloc[-1])
-        rsi14 = float(_calc_rsi_simple(c, 14).iloc[-1])
+        rsi6 = float(_calc_rsi_simple(c, STRATEGY_CONFIG["rsi_fast_period"]).iloc[-1])
+        rsi14 = float(_calc_rsi_simple(c, STRATEGY_CONFIG["rsi_std_period"]).iloc[-1])
 
         if cur > ma20 and cur > ma120 and ret_20d > 2.0:
             trend = "强势多头"
@@ -74,7 +75,7 @@ def analyze_broad_market(klines_qfq: Dict[str, pd.DataFrame]) -> Dict[str, Any]:
             "trend": trend,
         }
 
-    # 综合大盘风格判断（结合创业板成长风险偏好 vs 沪深300/上证）
+    # 综合大盘风格判断（结合创业板成长风险偏好 vs 沪深300/上证）[经验值·待验证]
     cyb = indices_info.get("399006", {})
     hs300 = indices_info.get("000300", {})
     sh = indices_info.get("000001", {})
@@ -124,7 +125,7 @@ def analyze_stock_seesaw(
     """
     计算单只标的（重点关注银行股与红利ETF）与上证指数/沪深300/创业板指的：
       - 60日/120日/250日滚动日收益率相关性
-      - 大盘显著波动日（|日涨跌| >= 0.6%）中的「逆向走势比例」与「大盘下跌日跑赢胜率」
+      - 大盘显著波动日（|日涨跌| >= seesaw_sig_move_pct）中的「逆向走势比例」与「大盘下跌日跑赢胜率」
       - 近60日相对强弱变化（RS_20d / RS_60d）
       - 银行/防御跷跷板择时加成信号
     """
@@ -146,6 +147,12 @@ def analyze_stock_seesaw(
     s = stock_df[["date", "close"]].copy()
     s["ret_s"] = s["close"].pct_change()
 
+    w_short = STRATEGY_CONFIG["seesaw_corr_window"]
+    w_mid = STRATEGY_CONFIG["seesaw_corr_mid_window"]
+    w_long = STRATEGY_CONFIG["seesaw_corr_long_window"]
+    sig_move_th = STRATEGY_CONFIG["seesaw_sig_move_pct"]
+    down_day_th = STRATEGY_CONFIG["seesaw_down_day_pct"]
+
     def _pair_stats(bench_code: str) -> Dict[str, Any]:
         bdf = klines_qfq.get(bench_code)
         if bdf is None or bdf.empty:
@@ -153,23 +160,23 @@ def analyze_stock_seesaw(
         b = bdf[["date", "close"]].copy()
         b["ret_b"] = b["close"].pct_change()
         m = pd.merge(s, b, on="date", suffixes=("_s", "_b")).dropna().reset_index(drop=True)
-        if len(m) < 65:
+        if len(m) < w_short + 5:
             return {"c60": None, "c120": None, "c250": None, "inv_rate": None, "down_win": None, "ex20": None, "hist": []}
 
-        c60 = float(m["ret_s"].tail(60).corr(m["ret_b"].tail(60)))
-        c120 = float(m["ret_s"].tail(120).corr(m["ret_b"].tail(120))) if len(m) >= 120 else c60
-        c250 = float(m["ret_s"].tail(250).corr(m["ret_b"].tail(250))) if len(m) >= 250 else c120
+        c60 = float(m["ret_s"].tail(w_short).corr(m["ret_b"].tail(w_short)))
+        c120 = float(m["ret_s"].tail(w_mid).corr(m["ret_b"].tail(w_mid))) if len(m) >= w_mid else c60
+        c250 = float(m["ret_s"].tail(w_long).corr(m["ret_b"].tail(w_long))) if len(m) >= w_long else c120
 
-        # 最近250个交易日中，大盘波动 >= 0.6% 的交易日里的逆向走势占比
-        recent = m.tail(250)
-        sig_days = recent[recent["ret_b"].abs() >= 0.006]
+        # 最近一年交易日中，大盘波动 >= sig_move_th 的交易日里的逆向走势占比
+        recent = m.tail(w_long)
+        sig_days = recent[recent["ret_b"].abs() >= sig_move_th]
         if len(sig_days) >= 10:
             inv_rate = float(((sig_days["ret_s"] * sig_days["ret_b"]) < 0).mean() * 100.0)
         else:
             inv_rate = float(((recent["ret_s"] * recent["ret_b"]) < 0).mean() * 100.0)
 
-        # 大盘下跌日（ret_b <= -0.5%）时，个股跑赢大盘（甚至逆势上涨）的概率
-        down_days = recent[recent["ret_b"] <= -0.005]
+        # 大盘下跌日（ret_b <= down_day_th）时，个股跑赢大盘（甚至逆势上涨）的概率
+        down_days = recent[recent["ret_b"] <= down_day_th]
         if len(down_days) >= 5:
             down_win = float((down_days["ret_s"] > down_days["ret_b"]).mean() * 100.0)
             down_pos = float((down_days["ret_s"] > 0).mean() * 100.0)
@@ -182,8 +189,8 @@ def analyze_stock_seesaw(
             - (float(m["close_b"].iloc[-1]) / float(m["close_b"].iloc[-21]) - 1.0)
         ) * 100.0
 
-        # 滚动60日相关性历史（按月采样，用于展示银行与大盘跷跷板曲线）
-        m["roll_corr_60"] = m["ret_s"].rolling(60).corr(m["ret_b"])
+        # 滚动60日相关性历史（按月采样，保留最近4年=48个月用于展示银行与大盘跷跷板曲线）
+        m["roll_corr_60"] = m["ret_s"].rolling(w_short).corr(m["ret_b"])
         m["ym"] = m["date"].str[:7]
         hist_df = m.dropna(subset=["roll_corr_60"]).groupby("ym", as_index=False).last().tail(48)
         hist = [{"date": str(r["date"]), "corr": round(float(r["roll_corr_60"]), 3)} for _, r in hist_df.iterrows()]
@@ -214,9 +221,9 @@ def analyze_stock_seesaw(
     # 判定跷跷板属性
     neg_th = STRATEGY_CONFIG["seesaw_neg_threshold"]
     if asset.is_bank or (c60_cyb <= neg_th or c120_cyb <= neg_th or inv_cyb >= 52.0):
-        if c60_cyb <= -0.15 or inv_cyb >= 55.0:
+        if c60_cyb <= neg_th or inv_cyb >= 55.0:
             character = "强逆向跷跷板（大盘涨我跌/大盘跌我抗）"
-        elif c60_cyb <= 0.15 or asset.is_bank:
+        elif c60_cyb <= abs(neg_th) or asset.is_bank:
             character = "经典防御跷跷板（低相关/逆周期对冲）"
         else:
             character = "弱防御跷跷板（风格轮动特征）"
@@ -228,7 +235,8 @@ def analyze_stock_seesaw(
     # 计算当前股票相对 MA120 位置，结合大盘风格给出跷跷板加成信号
     c_series = stock_df["close"].astype(float)
     cur_p = float(c_series.iloc[-1])
-    ma120 = float(c_series.rolling(120).mean().iloc[-1]) if len(c_series) >= 120 else cur_p
+    ma_anchor = STRATEGY_CONFIG["ma_buy_anchor"]
+    ma120 = float(c_series.rolling(ma_anchor).mean().iloc[-1]) if len(c_series) >= ma_anchor else cur_p
     below_ma120 = cur_p < ma120
     ret_20d_stock = (cur_p / float(c_series.iloc[-21]) - 1.0) * 100.0 if len(c_series) >= 21 else 0.0
 

@@ -341,19 +341,21 @@ def _summarize_timeframe(ind_df: pd.DataFrame, tf_name: str) -> Dict[str, Any]:
     cross_10_50 = _detect_cross_state(ind_df["ema10"], ind_df["sma50"], lookback=5)
     cross_50_200 = _detect_cross_state(ind_df["sma50"], ind_df["sma200"], lookback=10)
 
-    # ADX(14) 趋势强度（图3）
+    # ADX(14) 趋势强度（图3标准：<20 无/弱趋势，20-25 发展中，>25 强趋势）
     adx_val = float(last["adx14"])
     plus_di = float(last["plus_di"])
     minus_di = float(last["minus_di"])
-    if adx_val < 20.0:
+    adx_weak = STRATEGY_CONFIG["adx_weak_max"]
+    adx_strong = STRATEGY_CONFIG["adx_strong_min"]
+    if adx_val < adx_weak:
         adx_regime = "WEAK_RANGE"
-        adx_label = f"ADX={adx_val:.1f} (<20 弱/无趋势 · 适合高抛低吸与超卖均值回归)"
-    elif adx_val <= 25.0:
+        adx_label = f"ADX={adx_val:.1f} (<{adx_weak:.0f} 弱/无趋势 · 适合高抛低吸与超卖均值回归)"
+    elif adx_val <= adx_strong:
         adx_regime = "DEVELOPING"
-        adx_label = f"ADX={adx_val:.1f} (20-25 趋势发展中 · {'多头占优' if plus_di > minus_di else '空头占优'})"
+        adx_label = f"ADX={adx_val:.1f} ({adx_weak:.0f}-{adx_strong:.0f} 趋势发展中 · {'多头占优' if plus_di > minus_di else '空头占优'})"
     else:
         adx_regime = "STRONG_TREND"
-        adx_label = f"ADX={adx_val:.1f} (>25 强趋势 · {'上升主升浪' if plus_di > minus_di else '强下跌趋势·防接飞刀'})"
+        adx_label = f"ADX={adx_val:.1f} (>{adx_strong:.0f} 强趋势 · {'上升主升浪' if plus_di > minus_di else '强下跌趋势·防接飞刀'})"
 
     # 布林带 + 肯特纳通道 + ATR + VWAP
     bb_bw = _r("bb_bandwidth_pct", 2) or 0.0
@@ -405,7 +407,7 @@ def _summarize_timeframe(ind_df: pd.DataFrame, tf_name: str) -> Dict[str, Any]:
             "rsi14_label": rsi14_label,
             "rsi14_recent_min": round(rsi14_recent_min, 1),
             "rsi14_recent_max": round(rsi14_recent_max, 1),
-            "honghao_bull_bias": rsi14_val >= 50.0,
+            "honghao_bull_bias": rsi14_val >= STRATEGY_CONFIG["rsi_neutral"],
         },
         "macd": {
             "dif": round(dif, 4),
@@ -526,13 +528,17 @@ def synthesize_signal(
     below_wma60 = bool(w_avail and w_ma.get("below_ma60"))
     dist_wma60 = w_ma.get("dist_ma60_pct") if w_avail else None
 
+    near_tol = STRATEGY_CONFIG["near_ma_tolerance_pct"]
+    ob_ma120_dist = STRATEGY_CONFIG["overbought_ma120_dist_pct"]
+    fund_min = STRATEGY_CONFIG["action_fund_score_min"]
+
     # ------------------------------------------------------------------
     # 洪灏四维非重叠共振评估（买入视角 & 卖出波段视角）
     # ------------------------------------------------------------------
     # 维度1：趋势与均线位置 (Trend — 融合用户120日线 + 60周线 + 洪灏250年线与ADX)
     below_ma120 = ma["below_ma120"]
-    near_ma120 = (ma["dist_ma120_pct"] is not None and ma["dist_ma120_pct"] <= 3.0)
-    near_wma60 = (dist_wma60 is not None and dist_wma60 <= 3.0)
+    near_ma120 = (ma["dist_ma120_pct"] is not None and ma["dist_ma120_pct"] <= near_tol)
+    near_wma60 = (dist_wma60 is not None and dist_wma60 <= near_tol)
     in_value_ma_zone = below_ma120 or below_wma60 or ma["below_ma250"]
     strong_downtrend_knife = (adx["regime"] == "STRONG_TREND" and adx["minus_di"] > adx["plus_di"] and not pa.get("is_stabilizing"))
     trend_buy_ok = (
@@ -540,7 +546,7 @@ def synthesize_signal(
         and (not strong_downtrend_knife or crosses["ema5_ema20"]["bullish"])
     ) or ((near_ma120 or near_wma60) and crosses["ema5_ema20"]["recent_golden"])
     trend_sell_ok = (
-        (not below_ma120 and not below_wma60 and (ma["dist_ma120_pct"] or 0) >= 8.0)
+        (not below_ma120 and not below_wma60 and (ma["dist_ma120_pct"] or 0) >= ob_ma120_dist)
         and (crosses["ema5_ema20"]["recent_death"] or (w_avail and not w_crosses.get("ema5_ema20", {}).get("bullish", True)))
     )
 
@@ -567,12 +573,12 @@ def synthesize_signal(
     )
 
     # 维度3：波幅与通道位置 (Volatility — 布林带/肯特纳挤压/ATR延展)
-    vol_buy_ok = (vol["bb_pct_b"] <= 0.30) or vol["ttm_squeeze"]
-    vol_sell_ok = (vol["bb_pct_b"] >= 0.85)
+    vol_buy_ok = (vol["bb_pct_b"] <= STRATEGY_CONFIG["bb_buy_pct_b"]) or vol["ttm_squeeze"]
+    vol_sell_ok = (vol["bb_pct_b"] >= STRATEGY_CONFIG["bb_sell_pct_b"])
 
     # 维度4：价格基准与价格行为 (Price Benchmark & Action — VWAP + 高低点结构)
-    price_buy_ok = (not vwap["above_vwap"] or abs(vwap["dist_vwap_pct"]) <= 1.5) and pa.get("is_stabilizing", False)
-    price_sell_ok = vwap["dist_vwap_pct"] >= 3.0 and pa.get("gain_from_120d_low_pct", 0.0) >= asset.swing_threshold_pct
+    price_buy_ok = (not vwap["above_vwap"] or abs(vwap["dist_vwap_pct"]) <= STRATEGY_CONFIG["vwap_buy_dist_pct"]) and pa.get("is_stabilizing", False)
+    price_sell_ok = vwap["dist_vwap_pct"] >= STRATEGY_CONFIG["vwap_sell_dist_pct"] and pa.get("gain_from_120d_low_pct", 0.0) >= asset.swing_threshold_pct
 
     w60_str = f"；60周线({wma60}) {dist_wma60:+.1f}%{' [周K买点区]' if below_wma60 else ''}" if wma60 and dist_wma60 is not None else ""
     buy_dims = [
@@ -590,18 +596,18 @@ def synthesize_signal(
     sell_resonance_cnt = sum(1 for d in buy_dims if d["sell_ok"])
 
     # ------------------------------------------------------------------
-    # 技术面综合分（0–100，高分代表买点吸引力强，低分代表过热/追高风险）
+    # 技术面综合分（0–100，[经验值·待验证] 加减分细则，高分=买点吸引力强）
     # ------------------------------------------------------------------
     tech_score = 50.0
     # 日K 120日线买点加权
     if below_ma120:
         tech_score += min(16.0, 9.0 + abs(ma["dist_ma120_pct"] or 0.0) * 0.75)
     elif ma["dist_ma120_pct"] is not None:
-        if ma["dist_ma120_pct"] <= 3.0:
+        if ma["dist_ma120_pct"] <= near_tol:
             tech_score += 3.5
         elif ma["dist_ma120_pct"] >= 15.0:
             tech_score -= 12.0
-        elif ma["dist_ma120_pct"] >= 8.0:
+        elif ma["dist_ma120_pct"] >= ob_ma120_dist:
             tech_score -= 6.0
 
     # 周K 60周线买点加权（用户核心补充规则 + 图2/图4周K高周期共振）
@@ -609,7 +615,7 @@ def synthesize_signal(
         tech_score += min(14.0, 9.0 + abs(dist_wma60 or 0.0) * 0.5)
         if below_ma120:
             tech_score += 4.0  # 日120 + 周60 双周期破线共振奖励
-    elif dist_wma60 is not None and dist_wma60 <= 3.0:
+    elif dist_wma60 is not None and dist_wma60 <= near_tol:
         tech_score += 3.0
 
     # 250年线真实价值区加权（洪灏图4）
@@ -719,7 +725,7 @@ def synthesize_signal(
 
     # 风险提示（融合洪灏与图2纪律）
     if strong_downtrend_knife:
-        risk_warnings.append(f"洪灏警示：ADX={adx['adx14']} (>25 强下跌趋势) 且高低点下移，严防左侧盲目接飞刀，必须分批或等MACD金叉确认！")
+        risk_warnings.append(f"洪灏警示：ADX={adx['adx14']} (>{STRATEGY_CONFIG['adx_strong_min']:.0f} 强下跌趋势) 且高低点下移，严防左侧盲目接飞刀，必须分批或等MACD金叉确认！")
     if is_severe_overbought_now:
         risk_warnings.append(f"日K RSI(6)={rsi['rsi6']} 触发「严重超买 (>90)」，严禁追高！")
     elif is_overbought_now:
@@ -739,7 +745,7 @@ def synthesize_signal(
     # 决策树（兼顾右侧共振买点、左侧极度超卖、60周线/250年线价值安全垫、波段差价止盈、禁追高、核心持有吃息）
     if (
         cur_spread >= STRATEGY_CONFIG["spread_min_pass"]
-        and fund_score >= 62
+        and fund_score >= fund_min
         and (below_ma120 or near_ma120 or below_wma60)
         and (macd["recent_golden"] or (w_avail and w_macd.get("recent_golden")) or (crosses["ema5_ema20"]["recent_golden"] and macd["hist_rising"]))
         and buy_resonance_cnt >= 3
@@ -750,7 +756,7 @@ def synthesize_signal(
         action_priority = 95
     elif (
         cur_spread >= STRATEGY_CONFIG["spread_good"]
-        and fund_score >= 62
+        and fund_score >= fund_min
         and (below_ma120 or below_wma60)
         and (is_severe_oversold_now or is_oversold_now)
     ):
@@ -759,7 +765,7 @@ def synthesize_signal(
         action_priority = 88
     elif (
         cur_spread >= STRATEGY_CONFIG["spread_good"]
-        and fund_score >= 62
+        and fund_score >= fund_min
         and below_wma60
         and below_ma120
     ):
@@ -768,7 +774,7 @@ def synthesize_signal(
         action_priority = 86
     elif (
         cur_spread >= STRATEGY_CONFIG["spread_good"]
-        and fund_score >= 62
+        and fund_score >= fund_min
         and below_wma60
     ):
         action_code = "LEFT_ACCUMULATE"
@@ -776,7 +782,7 @@ def synthesize_signal(
         action_priority = 84
     elif (
         cur_spread >= STRATEGY_CONFIG["spread_good"]
-        and fund_score >= 62
+        and fund_score >= fund_min
         and below_ma120
         and ma["below_ma250"]
         and buy_resonance_cnt >= 2
@@ -796,7 +802,7 @@ def synthesize_signal(
             f"近120日低点以来波段空间已达 +{gain_120d:.1f}%（≥图2实操阈值 {swing_th:.0f}%），"
             f"可仅减持机动波段仓（{int((1-asset.core_ratio)*100)}%），切记核查FIFO持有期避免20%短期红利税！"
         )
-    elif is_severe_overbought_now or (is_overbought_now and not below_ma120 and not below_wma60 and (ma["dist_ma120_pct"] or 0) > 8.0):
+    elif is_severe_overbought_now or (is_overbought_now and not below_ma120 and not below_wma60 and (ma["dist_ma120_pct"] or 0) > ob_ma120_dist):
         action_code = "AVOID_OVERBOUGHT"
         action_label = "超买禁追区（持底仓观望）"
         action_priority = 30
@@ -804,7 +810,7 @@ def synthesize_signal(
             risk_warnings.append(
                 f"当前虽超买，但120日波段空间 +{gain_120d:.1f}% 未达图2阈值（{swing_th:.0f}%），通常不必折腾，管住手不追高即可。"
             )
-    elif (below_ma120 or below_wma60) and cur_spread >= STRATEGY_CONFIG["spread_min_pass"] and fund_score >= 62:
+    elif (below_ma120 or below_wma60) and cur_spread >= STRATEGY_CONFIG["spread_min_pass"] and fund_score >= fund_min:
         action_code = "WATCH_PULLBACK"
         action_label = "60周线/半年线下潜伏观察（等RSI<20或MACD金叉）"
         action_priority = 70
@@ -813,21 +819,23 @@ def synthesize_signal(
         action_label = "核心持有吃息（波段不足不折腾）"
         action_priority = 50
 
-    # ATR 动态执行价格带（洪灏图3：ATR 用于设定止损、分批加仓网格与波段目标）
-    atr = vol["atr14"] if vol["atr14"] > 0 else c * 0.02
+    # ATR 动态执行价格带（洪灏图3：ATR 用于设定止损、分批加仓网格与波段目标；倍数读取 STRATEGY_CONFIG）
+    atr = vol["atr14"] if vol["atr14"] > 0 else c * STRATEGY_CONFIG["atr_fallback_pct"]
     anchors = [c]
     if ma["sma120"]:
         anchors.append(ma["sma120"])
     if wma60:
         anchors.append(wma60)
     buy_anchor = min(anchors)
+    step2 = STRATEGY_CONFIG["atr_stagger_step2_mult"]
+    step3 = STRATEGY_CONFIG["atr_stagger_step3_mult"]
     staggered_buys = [
         {"tier": "第1批（建底仓40%）", "price": round(buy_anchor, 2), "note": "贴近或低于120日线 / 60周线"},
-        {"tier": "第2批（超卖加仓30%）", "price": round(max(0.01, buy_anchor - 1.5 * atr), 2), "note": "回撤 1.5×ATR 区间"},
-        {"tier": "第3批（极端加仓30%）", "price": round(max(0.01, buy_anchor - 3.0 * atr), 2), "note": "回撤 3.0×ATR / 靠近年线价值区"},
+        {"tier": "第2批（超卖加仓30%）", "price": round(max(0.01, buy_anchor - step2 * atr), 2), "note": f"回撤 {step2:.1f}×ATR 区间"},
+        {"tier": "第3批（极端加仓30%）", "price": round(max(0.01, buy_anchor - step3 * atr), 2), "note": f"回撤 {step3:.1f}×ATR / 靠近年线价值区"},
     ]
-    swing_target = round(c * (1.0 + max(swing_th / 100.0, (4.0 * atr / c))), 2)
-    stop_ref = round(max(0.01, c - 2.0 * atr), 2)
+    swing_target = round(c * (1.0 + max(swing_th / 100.0, (STRATEGY_CONFIG["atr_target_mult"] * atr / c))), 2)
+    stop_ref = round(max(0.01, c - STRATEGY_CONFIG["atr_stop_mult"] * atr), 2)
 
     return {
         "daily": daily,
