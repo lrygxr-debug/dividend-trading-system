@@ -1,0 +1,59 @@
+name: Daily Dividend System Update & Publish
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/index.html'
+  schedule:
+    # 北京时间每个交易日 15:30（UTC 07:30）自动拉取最新收盘行情、10年期国债收益率与每日观点
+    - cron: '30 7 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-and-refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Refresh market data, 10Y Treasury yield, and daily viewpoint
+        if: github.event_name != 'push'
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -r requirements.txt
+          python3 cli.py --refresh
+          python3 build_dashboard.py
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add docs/index.html output/daily_viewpoint.md output/daily_trading_plan.md data_cache/snapshots/
+          git diff --staged --quiet || git commit -m "chore: daily dividend update $(TZ=Asia/Shanghai date +%Y-%m-%d)"
+          git push
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build-and-refresh
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

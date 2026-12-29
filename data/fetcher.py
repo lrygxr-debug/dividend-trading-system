@@ -1,0 +1,505 @@
+"""
+实时与十年历史行情、国债收益率、分红送转及财务质量数据拉取引擎
+数据源：
+  - 腾讯财经 (web.ifzq.gtimg.cn / qt.gtimg.cn)：前复权/不复权10年日K、周K、实时估值快照
+  - 东方财富数据中心 (datacenter-web.eastmoney.com)：
+      * RPTA_WEB_TREASURYYIELD：中国国债收益率曲线（2Y/5Y/10Y/30Y，覆盖2016–至今）
+      * RPT_SHAREBONUS_DET：个股历史现金分红与送转股明细
+      * RPT_F10_FINANCE_MAINFINADATA：历年ROE、每股收益、归母净利润
+      * RPT_DMSK_FN_CASHFLOW：经营活动现金流净额与资本开支（计算自由现金流FCF）
+  - 东方财富基金网 (fundf10.eastmoney.com)：红利ETF (510880) 历年现金分红明细
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+import pandas as pd
+import requests
+
+from config.stock_pool import BENCHMARKS, STOCK_POOL, AssetSpec
+
+CACHE_DIR = Path(__file__).resolve().parent.parent / "data_cache"
+
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    )
+}
+
+# 腾讯单次最多返回640根日K，按每段约2年（~490个交易日）分段拼接以保证10年无缺口
+KLINE_CHUNKS = [
+    ("2015-06-01", "2017-12-31"),
+    ("2018-01-01", "2020-06-30"),
+    ("2020-07-01", "2022-12-31"),
+    ("2023-01-01", "2025-06-30"),
+    ("2025-07-01", "2027-12-31"),
+]
+
+
+class MarketDataFetcher:
+    """并发拉取并本地缓存 A股红利池 10 年全量数据。"""
+
+    def __init__(self, cache_dir: Optional[Path] = None, max_workers: int = 8):
+        self.cache_dir = Path(cache_dir) if cache_dir else CACHE_DIR
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        (self.cache_dir / "klines_qfq").mkdir(exist_ok=True)
+        (self.cache_dir / "klines_raw").mkdir(exist_ok=True)
+        (self.cache_dir / "klines_week").mkdir(exist_ok=True)
+        (self.cache_dir / "dividends").mkdir(exist_ok=True)
+        (self.cache_dir / "financials").mkdir(exist_ok=True)
+        self.max_workers = max_workers
+        self.session = requests.Session()
+        self.session.headers.update(HEADERS)
+
+    def _get_json(self, url: str, params: Optional[Dict[str, Any]] = None, retries: int = 3) -> Dict[str, Any]:
+        last_err: Optional[Exception] = None
+        for attempt in range(retries):
+            try:
+                resp = self.session.get(url, params=params, timeout=15)
+                resp.raise_for_status()
+                return resp.json()
+            except Exception as exc:
+                last_err = exc
+                time.sleep(0.4 * (attempt + 1))
+        raise RuntimeError(f"HTTP GET JSON failed for {url}: {last_err}")
+
+    # ------------------------------------------------------------------
+    # 1. 中国 10 年期国债收益率曲线 (2015–至今)
+    # ------------------------------------------------------------------
+    def fetch_treasury_yields(self, force_refresh: bool = False) -> pd.DataFrame:
+        cache_path = self.cache_dir / "china_treasury_yield.csv"
+        if cache_path.exists() and not force_refresh:
+            df = pd.read_csv(cache_path)
+            if not df.empty:
+                return df
+
+        rows: List[Dict[str, Any]] = []
+        url = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+        for page in range(1, 8):
+            data = self._get_json(
+                url,
+                params={
+                    "reportName": "RPTA_WEB_TREASURYYIELD",
+                    "columns": "SOLAR_DATE,EMM00588704,EMM00166462,EMM00166466,EMM00166469,EMM01276014",
+                    "pageNumber": page,
+                    "pageSize": 500,
+                    "sortColumns": "SOLAR_DATE",
+                    "sortTypes": -1,
+                },
+            )
+            result = data.get("result") or {}
+            batch = result.get("data") or []
+            if not batch:
+                break
+            for item in batch:
+                dt = str(item.get("SOLAR_DATE", ""))[:10]
+                if dt < "2015-01-01":
+                    continue
+                y10 = item.get("EMM00166466")
+                if y10 is None:
+                    continue
+                rows.append(
+                    {
+                        "date": dt,
+                        "yield_2y": item.get("EMM00588704"),
+                        "yield_5y": item.get("EMM00166462"),
+                        "yield_10y": float(y10),
+                        "yield_30y": item.get("EMM00166469"),
+                        "spread_10y_2y": item.get("EMM01276014"),
+                    }
+                )
+            if batch and str(batch[-1].get("SOLAR_DATE", ""))[:10] < "2015-01-01":
+                break
+
+        df = pd.DataFrame(rows).drop_duplicates(subset=["date"]).sort_values("date").reset_index(drop=True)
+        df.to_csv(cache_path, index=False)
+        return df
+
+    # ------------------------------------------------------------------
+    # 2. 腾讯财经 K 线拉取（10年日K前复权、不复权，以及10年周K前复权）
+    # ------------------------------------------------------------------
+    def _parse_tencent_bars(self, bars: List[List[Any]]) -> pd.DataFrame:
+        cleaned = []
+        for b in bars:
+            if len(b) < 6:
+                continue
+            try:
+                cleaned.append(
+                    {
+                        "date": str(b[0])[:10],
+                        "open": float(b[1]),
+                        "close": float(b[2]),
+                        "high": float(b[3]),
+                        "low": float(b[4]),
+                        "volume": float(b[5]),
+                    }
+                )
+            except (TypeError, ValueError):
+                continue
+        if not cleaned:
+            return pd.DataFrame(columns=["date", "open", "close", "high", "low", "volume"])
+        df = pd.DataFrame(cleaned).drop_duplicates(subset=["date"]).sort_values("date").reset_index(drop=True)
+        return df
+
+    def fetch_kline_daily(
+        self,
+        tencent_symbol: str,
+        adjust: str = "qfq",
+        force_refresh: bool = False,
+    ) -> pd.DataFrame:
+        sub = "klines_qfq" if adjust == "qfq" else "klines_raw"
+        cache_path = self.cache_dir / sub / f"{tencent_symbol}.csv"
+        if cache_path.exists() and not force_refresh:
+            df = pd.read_csv(cache_path)
+            if not df.empty:
+                return df
+
+        url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+        all_bars: List[List[Any]] = []
+        for start, end in KLINE_CHUNKS:
+            adj_flag = adjust if adjust else ""
+            param = f"{tencent_symbol},day,{start},{end},640,{adj_flag}"
+            try:
+                resp = self._get_json(url, params={"param": param})
+                sym_data = (resp.get("data") or {}).get(tencent_symbol) or {}
+                bars = sym_data.get(f"{adjust}day") if adjust else sym_data.get("day")
+                if not bars:
+                    bars = sym_data.get("day") or sym_data.get("qfqday") or []
+                if bars:
+                    all_bars.extend(bars)
+            except Exception:
+                continue
+
+        df = self._parse_tencent_bars(all_bars)
+        if not df.empty:
+            df.to_csv(cache_path, index=False)
+        return df
+
+    def fetch_kline_weekly(self, tencent_symbol: str, force_refresh: bool = False) -> pd.DataFrame:
+        cache_path = self.cache_dir / "klines_week" / f"{tencent_symbol}.csv"
+        if cache_path.exists() and not force_refresh:
+            df = pd.read_csv(cache_path)
+            if not df.empty:
+                return df
+
+        url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+        param = f"{tencent_symbol},week,2015-06-01,2027-12-31,640,qfq"
+        resp = self._get_json(url, params={"param": param})
+        sym_data = (resp.get("data") or {}).get(tencent_symbol) or {}
+        bars = sym_data.get("qfqweek") or sym_data.get("week") or []
+        df = self._parse_tencent_bars(bars)
+        if not df.empty:
+            df.to_csv(cache_path, index=False)
+        return df
+
+    # ------------------------------------------------------------------
+    # 3. 实时估值快照 (价格、涨跌幅、PE_TTM、PB、总市值)
+    # ------------------------------------------------------------------
+    def fetch_realtime_quotes(self, force_refresh: bool = False) -> Dict[str, Dict[str, Any]]:
+        cache_path = self.cache_dir / "realtime_quotes.json"
+        if cache_path.exists() and not force_refresh:
+            with open(cache_path, "r", encoding="utf-8") as f:
+                return json.load(f)
+
+        symbols = [a.tencent_symbol for a in STOCK_POOL] + [b["tencent_symbol"] for b in BENCHMARKS.values()]
+        resp = self.session.get("https://qt.gtimg.cn/q=" + ",".join(symbols), timeout=15)
+        resp.raise_for_status()
+
+        quotes: Dict[str, Dict[str, Any]] = {}
+        for line in resp.text.strip().split("\n"):
+            if "~" not in line:
+                continue
+            parts = line.split("~")
+            if len(parts) < 47:
+                continue
+            code = parts[2]
+
+            def _flt(idx: int) -> Optional[float]:
+                try:
+                    v = parts[idx].strip()
+                    return float(v) if v not in ("", "-", "--") else None
+                except Exception:
+                    return None
+
+            quotes[code] = {
+                "code": code,
+                "name": parts[1],
+                "price": _flt(3),
+                "prev_close": _flt(4),
+                "open": _flt(5),
+                "volume": _flt(6),
+                "change": _flt(31),
+                "change_pct": _flt(32),
+                "high": _flt(33),
+                "low": _flt(34),
+                "turnover_rate": _flt(38),
+                "pe_ttm": _flt(39),
+                "market_cap_yi": _flt(45),
+                "pb": _flt(46),
+                "quote_time": parts[30] if len(parts) > 30 else "",
+            }
+
+        with open(cache_path, "w", encoding="utf-8") as f:
+            json.dump(quotes, f, ensure_ascii=False, indent=2)
+        return quotes
+
+    # ------------------------------------------------------------------
+    # 4. 10年+ 历史现金分红与送转记录（支持个股 + 红利ETF 510880）
+    # ------------------------------------------------------------------
+    def fetch_dividends(self, asset: AssetSpec, force_refresh: bool = False) -> pd.DataFrame:
+        cache_path = self.cache_dir / "dividends" / f"{asset.code}.csv"
+        if cache_path.exists() and not force_refresh:
+            if cache_path.stat().st_size > 10:
+                return pd.read_csv(cache_path)
+            return pd.DataFrame(columns=["ex_date", "report_date", "dps", "split_ratio", "plan_profile"])
+
+        if asset.asset_type == "cash_bond_etf":
+            empty = pd.DataFrame(columns=["ex_date", "report_date", "dps", "split_ratio", "plan_profile"])
+            empty.to_csv(cache_path, index=False)
+            return empty
+
+        if asset.asset_type == "dividend_etf":
+            df = self._fetch_etf_dividends(asset.code)
+            df.to_csv(cache_path, index=False)
+            return df
+
+        # A股个股分红送转接口
+        url = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+        data = self._get_json(
+            url,
+            params={
+                "reportName": "RPT_SHAREBONUS_DET",
+                "columns": "SECURITY_CODE,REPORT_DATE,EX_DIVIDEND_DATE,PRETAX_BONUS_RMB,BONUS_IT_RATIO,IMPL_PLAN_PROFILE,ASSIGN_PROGRESS",
+                "filter": f'(SECURITY_CODE="{asset.code}")',
+                "pageNumber": 1,
+                "pageSize": 60,
+                "sortColumns": "REPORT_DATE",
+                "sortTypes": -1,
+            },
+        )
+        items = (data.get("result") or {}).get("data") or []
+        rows = []
+        for it in items:
+            ex_dt = it.get("EX_DIVIDEND_DATE")
+            if not ex_dt:
+                continue
+            ex_dt = str(ex_dt)[:10]
+            if ex_dt < "2014-01-01":
+                continue
+            pretax_10 = it.get("PRETAX_BONUS_RMB")
+            dps = float(pretax_10) / 10.0 if pretax_10 not in (None, "") else 0.0
+            bonus_it = it.get("BONUS_IT_RATIO")
+            split_ratio = 1.0 + (float(bonus_it) / 10.0 if bonus_it not in (None, "") else 0.0)
+            if dps <= 0 and split_ratio == 1.0:
+                continue
+            rows.append(
+                {
+                    "ex_date": ex_dt,
+                    "report_date": str(it.get("REPORT_DATE", ""))[:10],
+                    "dps": round(dps, 6),
+                    "split_ratio": round(split_ratio, 6),
+                    "plan_profile": str(it.get("IMPL_PLAN_PROFILE") or ""),
+                }
+            )
+
+        df = pd.DataFrame(rows)
+        if not df.empty:
+            df = df.drop_duplicates(subset=["ex_date", "report_date"]).sort_values("ex_date").reset_index(drop=True)
+        else:
+            df = pd.DataFrame(columns=["ex_date", "report_date", "dps", "split_ratio", "plan_profile"])
+        df.to_csv(cache_path, index=False)
+        return df
+
+    def _fetch_etf_dividends(self, code: str) -> pd.DataFrame:
+        url = f"https://fundf10.eastmoney.com/fhsp_{code}.html"
+        resp = self.session.get(url, timeout=15)
+        resp.raise_for_status()
+        html = resp.text
+        m = re.search(r"<table[^>]*cfxq[^>]*>(.*?)</table>", html, re.S)
+        rows = []
+        if m:
+            for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", m.group(1), re.S):
+                cols = [re.sub(r"<.*?>", "", c).strip() for c in re.findall(r"<td[^>]*>(.*?)</td>", tr, re.S)]
+                if len(cols) < 4:
+                    continue
+                ex_dt = cols[2]
+                desc = cols[3]
+                if not re.match(r"^\d{4}-\d{2}-\d{2}$", ex_dt):
+                    continue
+                m10 = re.search(r"每10份派现金([0-9.]+)元", desc)
+                m1 = re.search(r"每份派现金([0-9.]+)元", desc)
+                if m10:
+                    dps = float(m10.group(1)) / 10.0
+                elif m1:
+                    dps = float(m1.group(1))
+                else:
+                    continue
+                rows.append(
+                    {
+                        "ex_date": ex_dt,
+                        "report_date": cols[0],
+                        "dps": round(dps, 6),
+                        "split_ratio": 1.0,
+                        "plan_profile": desc,
+                    }
+                )
+        if not rows:
+            return pd.DataFrame(columns=["ex_date", "report_date", "dps", "split_ratio", "plan_profile"])
+        return pd.DataFrame(rows).drop_duplicates(subset=["ex_date"]).sort_values("ex_date").reset_index(drop=True)
+
+    # ------------------------------------------------------------------
+    # 5. 财务质量指标（过去 5 年年报 + 最新季报 ROE、净利润、自由现金流 FCF）
+    # ------------------------------------------------------------------
+    def fetch_financials(self, asset: AssetSpec, force_refresh: bool = False) -> Dict[str, Any]:
+        cache_path = self.cache_dir / "financials" / f"{asset.code}.json"
+        if cache_path.exists() and not force_refresh:
+            with open(cache_path, "r", encoding="utf-8") as f:
+                return json.load(f)
+
+        if asset.asset_type != "stock":
+            payload = {"code": asset.code, "annual": [], "latest": None}
+            with open(cache_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+            return payload
+
+        url = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+        fin_data = self._get_json(
+            url,
+            params={
+                "reportName": "RPT_F10_FINANCE_MAINFINADATA",
+                "columns": "SECURITY_CODE,REPORT_DATE,ROEJQ,XSMLL,EPSJB,MGJYXJJE,TOTALOPERATEREVE,PARENTNETPROFIT",
+                "filter": f'(SECURITY_CODE="{asset.code}")',
+                "pageNumber": 1,
+                "pageSize": 28,
+                "sortColumns": "REPORT_DATE",
+                "sortTypes": -1,
+            },
+        )
+        cf_data = self._get_json(
+            url,
+            params={
+                "reportName": "RPT_DMSK_FN_CASHFLOW",
+                "columns": "SECURITY_CODE,REPORT_DATE,NETCASH_OPERATE,CONSTRUCT_LONG_ASSET",
+                "filter": f'(SECURITY_CODE="{asset.code}")',
+                "pageNumber": 1,
+                "pageSize": 28,
+                "sortColumns": "REPORT_DATE",
+                "sortTypes": -1,
+            },
+        )
+
+        cf_map: Dict[str, Dict[str, Any]] = {}
+        for row in (cf_data.get("result") or {}).get("data") or []:
+            dt = str(row.get("REPORT_DATE", ""))[:10]
+            cf_map[dt] = row
+
+        annual = []
+        latest = None
+        for row in (fin_data.get("result") or {}).get("data") or []:
+            dt = str(row.get("REPORT_DATE", ""))[:10]
+            cf = cf_map.get(dt, {})
+            ocf = cf.get("NETCASH_OPERATE")
+            capex = cf.get("CONSTRUCT_LONG_ASSET")
+            fcf = None
+            if ocf is not None:
+                fcf = float(ocf) - (float(capex) if capex is not None else 0.0)
+            net_profit = row.get("PARENTNETPROFIT")
+            fcf_to_np = None
+            if fcf is not None and net_profit not in (None, 0):
+                fcf_to_np = round(fcf / float(net_profit), 3)
+
+            rec = {
+                "report_date": dt,
+                "roe": round(float(row["ROEJQ"]), 2) if row.get("ROEJQ") is not None else None,
+                "gross_margin": round(float(row["XSMLL"]), 2) if row.get("XSMLL") is not None else None,
+                "eps": round(float(row["EPSJB"]), 4) if row.get("EPSJB") is not None else None,
+                "ocf_per_share": round(float(row["MGJYXJJE"]), 4) if row.get("MGJYXJJE") is not None else None,
+                "revenue_yi": round(float(row["TOTALOPERATEREVE"]) / 1e8, 2) if row.get("TOTALOPERATEREVE") is not None else None,
+                "net_profit_yi": round(float(net_profit) / 1e8, 2) if net_profit is not None else None,
+                "ocf_yi": round(float(ocf) / 1e8, 2) if ocf is not None else None,
+                "capex_yi": round(float(capex) / 1e8, 2) if capex is not None else None,
+                "fcf_yi": round(fcf / 1e8, 2) if fcf is not None else None,
+                "fcf_to_net_profit": fcf_to_np,
+            }
+            if latest is None:
+                latest = rec
+            if dt.endswith("-12-31"):
+                annual.append(rec)
+
+        payload = {
+            "code": asset.code,
+            "annual": annual[:7],  # 近7年年报
+            "latest": latest,
+        }
+        with open(cache_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        return payload
+
+    # ------------------------------------------------------------------
+    # 6. 一键并发拉取全池 31 只标的 + 3 大指数 + 国债收益率
+    # ------------------------------------------------------------------
+    def fetch_all(self, force_refresh: bool = False) -> Dict[str, Any]:
+        print(f"[{datetime.now().strftime('%H:%M:%S')}] 拉取中国10年期国债收益率曲线与实时行情快照...")
+        treasury_df = self.fetch_treasury_yields(force_refresh=force_refresh)
+        quotes = self.fetch_realtime_quotes(force_refresh=force_refresh)
+
+        klines_qfq: Dict[str, pd.DataFrame] = {}
+        klines_raw: Dict[str, pd.DataFrame] = {}
+        klines_week: Dict[str, pd.DataFrame] = {}
+        dividends: Dict[str, pd.DataFrame] = {}
+        financials: Dict[str, Dict[str, Any]] = {}
+
+        # 拉取基准指数日K与周K
+        for code, b in BENCHMARKS.items():
+            sym = b["tencent_symbol"]
+            klines_qfq[code] = self.fetch_kline_daily(sym, adjust="qfq", force_refresh=force_refresh)
+            klines_week[code] = self.fetch_kline_weekly(sym, force_refresh=force_refresh)
+
+        def _worker(asset: AssetSpec) -> Tuple[str, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, Dict[str, Any]]:
+            qfq = self.fetch_kline_daily(asset.tencent_symbol, adjust="qfq", force_refresh=force_refresh)
+            raw = self.fetch_kline_daily(asset.tencent_symbol, adjust="", force_refresh=force_refresh)
+            wk = self.fetch_kline_weekly(asset.tencent_symbol, force_refresh=force_refresh)
+            div = self.fetch_dividends(asset, force_refresh=force_refresh)
+            fin = self.fetch_financials(asset, force_refresh=force_refresh)
+            return asset.code, qfq, raw, wk, div, fin
+
+        print(f"[{datetime.now().strftime('%H:%M:%S')}] 并发拉取 {len(STOCK_POOL)} 只精选池标的 10 年日K/周K/分红/ROE/FCF 数据...")
+        with ThreadPoolExecutor(max_workers=self.max_workers) as pool:
+            futs = {pool.submit(_worker, asset): asset for asset in STOCK_POOL}
+            for fut in as_completed(futs):
+                asset = futs[fut]
+                try:
+                    code, qfq, raw, wk, div, fin = fut.result()
+                    klines_qfq[code] = qfq
+                    klines_raw[code] = raw
+                    klines_week[code] = wk
+                    dividends[code] = div
+                    financials[code] = fin
+                except Exception as exc:
+                    print(f"  [WARN] {asset.code} {asset.name} 数据拉取失败: {exc}")
+
+        print(
+            f"[{datetime.now().strftime('%H:%M:%S')}] 数据拉取完成："
+            f"国债曲线 {len(treasury_df)} 天（最新 {treasury_df['date'].iloc[-1]}，"
+            f"10Y={treasury_df['yield_10y'].iloc[-1]:.4f}%），"
+            f"标的 {len(klines_raw)}/{len(STOCK_POOL)} 只。"
+        )
+        return {
+            "treasury": treasury_df,
+            "quotes": quotes,
+            "klines_qfq": klines_qfq,
+            "klines_raw": klines_raw,
+            "klines_week": klines_week,
+            "dividends": dividends,
+            "financials": financials,
+        }

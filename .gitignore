@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+output/cron.log
+output/dashboard.html
+output/system_report.json
+data_cache/*
+!data_cache/snapshots/
+!data_cache/snapshots/*.json
