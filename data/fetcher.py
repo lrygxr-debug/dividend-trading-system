@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 import requests
+from requests.adapters import HTTPAdapter
 
 from config.stock_pool import BENCHMARKS, BENCHMARK_TR_ETF, DATA_FETCH_CONFIG, STOCK_POOL, AssetSpec
 from engine.returns import multiplicative_qfq_bars
@@ -79,6 +80,9 @@ class MarketDataFetcher:
         (self.cache_dir / "financials").mkdir(exist_ok=True)
         self.max_workers = max_workers
         self.session = requests.Session()
+        adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
+        self.session.mount("https://", adapter)
+        self.session.mount("http://", adapter)
         self.session.headers.update(HEADERS)
 
     def _get_json(
@@ -95,8 +99,33 @@ class MarketDataFetcher:
                 return resp.json()
             except Exception as exc:
                 last_err = exc
-                time.sleep(DATA_FETCH_CONFIG["http_retry_backoff_sec"] * (attempt + 1))
+                if attempt + 1 < retries:
+                    time.sleep(DATA_FETCH_CONFIG["http_retry_backoff_sec"] * (attempt + 1))
         raise RuntimeError(f"HTTP GET JSON failed for {url}: {last_err}")
+
+    def _get_text(
+        self,
+        url: str,
+        params: Optional[Dict[str, Any]] = None,
+        headers: Optional[Dict[str, str]] = None,
+        retries: int = DATA_FETCH_CONFIG["http_max_retries"],
+    ) -> str:
+        last_err: Optional[Exception] = None
+        for attempt in range(retries):
+            try:
+                resp = self.session.get(
+                    url,
+                    params=params,
+                    headers=headers,
+                    timeout=DATA_FETCH_CONFIG["http_timeout_sec"],
+                )
+                resp.raise_for_status()
+                return resp.text
+            except Exception as exc:
+                last_err = exc
+                if attempt + 1 < retries:
+                    time.sleep(DATA_FETCH_CONFIG["http_retry_backoff_sec"] * (attempt + 1))
+        raise RuntimeError(f"HTTP GET text failed for {url}: {last_err}")
 
     # ------------------------------------------------------------------
     # 1. 中国 10 年期国债收益率曲线 (2015–至今)
@@ -198,22 +227,30 @@ class MarketDataFetcher:
             adj_flag = adjust if adjust else ""
             param = f"{tencent_symbol},day,{start},{end},{max_bars},{adj_flag}"
             errors = []
-            for host in hosts:
-                try:
-                    resp = self._get_json(host + "/appstock/app/fqkline/get",
-                                          params={"param": param}, retries=1)
-                    sym_data = (resp.get("data") or {}).get(tencent_symbol) or {}
-                    field = "day" if index or not adjust else f"{adjust}day"
-                    bars = sym_data.get(field)
-                    if not bars:
-                        if not all_bars and not sym_data.get("day") and sym_data and resp.get("code") == 0:
-                            break
-                        raise ValueError(f"缺少 {field}")
-                    all_bars.extend(bars)
+            fetched = False
+            for round_idx in range(2):
+                if round_idx > 0:
+                    time.sleep(DATA_FETCH_CONFIG["http_retry_backoff_sec"] * round_idx)
+                for host in hosts:
+                    try:
+                        resp = self._get_json(host + "/appstock/app/fqkline/get",
+                                              params={"param": param}, retries=1)
+                        sym_data = (resp.get("data") or {}).get(tencent_symbol) or {}
+                        field = "day" if index or not adjust else f"{adjust}day"
+                        bars = sym_data.get(field)
+                        if not bars:
+                            if not all_bars and not sym_data.get("day") and sym_data and resp.get("code") == 0:
+                                fetched = True
+                                break
+                            raise ValueError(f"缺少 {field}")
+                        all_bars.extend(bars)
+                        fetched = True
+                        break
+                    except (RuntimeError, ValueError, AttributeError) as exc:
+                        errors.append(str(exc))
+                if fetched:
                     break
-                except (RuntimeError, ValueError, AttributeError) as exc:
-                    errors.append(str(exc))
-            else:
+            if not fetched:
                 raise RuntimeError(f"{param} 分段缺失，停止生成残缺指标: {errors}")
         df = self._parse_tencent_bars(all_bars)
         if df.empty:
@@ -246,11 +283,10 @@ class MarketDataFetcher:
             + [b["tencent_symbol"] for b in BENCHMARKS.values()]
             + [BENCHMARK_TR_ETF.tencent_symbol]
         )
-        resp = self.session.get("https://qt.gtimg.cn/q=" + ",".join(symbols), timeout=DATA_FETCH_CONFIG["http_timeout_sec"])
-        resp.raise_for_status()
+        raw_text = self._get_text("https://qt.gtimg.cn/q=" + ",".join(symbols))
 
         quotes: Dict[str, Dict[str, Any]] = {}
-        for line in resp.text.strip().split("\n"):
+        for line in raw_text.strip().split("\n"):
             if "~" not in line:
                 continue
             parts = line.split("~")
@@ -356,10 +392,25 @@ class MarketDataFetcher:
         return df
 
     def _fetch_etf_dividends(self, code: str) -> pd.DataFrame:
-        url = f"https://fundf10.eastmoney.com/fhsp_{code}.html"
-        resp = self.session.get(url, timeout=DATA_FETCH_CONFIG["http_timeout_sec"])
-        resp.raise_for_status()
-        html = resp.text
+        urls = (
+            f"https://fundf10.eastmoney.com/fhsp_{code}.html",
+            f"http://fundf10.eastmoney.com/fhsp_{code}.html",
+        )
+        html = ""
+        last_err: Optional[Exception] = None
+        for url in urls:
+            try:
+                html = self._get_text(
+                    url,
+                    headers={"Referer": f"https://fundf10.eastmoney.com/fhsp_{code}.html"},
+                    retries=2,
+                )
+                if html:
+                    break
+            except Exception as exc:
+                last_err = exc
+        if not html:
+            raise RuntimeError(f"ETF {code} 分红页拉取失败: {last_err}")
         div_unit = DATA_FETCH_CONFIG["dividend_per_10_shares_unit"]
         m = re.search(r"<table[^>]*cfxq[^>]*>(.*?)</table>", html, re.S)
         rows = []
@@ -527,6 +578,8 @@ class MarketDataFetcher:
             return asset.code, pos_qfq, raw, wk, div, fin
 
         print(f"[{datetime.now().strftime('%H:%M:%S')}] 并发拉取 {len(STOCK_POOL)} 只红利防御池标的 10 年日K/周K/分红/财务数据...")
+        failures: Dict[str, str] = {}
+        failed_assets: List[AssetSpec] = []
         with ThreadPoolExecutor(max_workers=self.max_workers) as pool:
             futs = {pool.submit(_worker, asset): asset for asset in STOCK_POOL}
             for fut in as_completed(futs):
@@ -539,12 +592,31 @@ class MarketDataFetcher:
                     dividends[code] = div
                     financials[code] = fin
                 except Exception as exc:
-                    print(f"  [WARN] {asset.code} {asset.name} 数据拉取失败: {exc}")
+                    failures[asset.code] = str(exc)
+                    failed_assets.append(asset)
+                    print(f"  [WARN] {asset.code} {asset.name} 首次拉取失败，稍后串行重试: {exc}")
+
+        if failed_assets:
+            time.sleep(1.5)
+            for asset in failed_assets:
+                try:
+                    code, pos_qfq, raw, wk, div, fin = _worker(asset)
+                    klines_qfq[code] = pos_qfq
+                    klines_raw[code] = raw
+                    klines_week[code] = wk
+                    dividends[code] = div
+                    financials[code] = fin
+                    failures.pop(code, None)
+                    print(f"  [INFO] {asset.code} {asset.name} 串行重试成功。")
+                except Exception as exc:
+                    failures[asset.code] = str(exc)
+                    print(f"  [WARN] {asset.code} {asset.name} 串行重试仍失败: {exc}")
 
         missing = [a.code for a in STOCK_POOL if a.code not in klines_raw or klines_raw[a.code].empty
                    or klines_qfq[a.code].empty]
         if missing:
-            raise RuntimeError(f"日线不完整，保留上次报告，失败标的 {missing}")
+            detail = "; ".join(f"{c}: {failures.get(c, 'empty kline')}" for c in missing)
+            raise RuntimeError(f"日线不完整，保留上次报告，失败标的 {missing} ({detail})")
         print(
             f"[{datetime.now().strftime('%H:%M:%S')}] 数据拉取完成："
             f"国债曲线 {len(treasury_df)} 天（最新 {treasury_df['date'].iloc[-1]}，"

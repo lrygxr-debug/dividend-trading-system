@@ -207,3 +207,25 @@ def test_reject_incomplete_chunks_and_use_alternate_host(monkeypatch, tmp_path):
     assert len(source.fetch_kline_daily("sh601398", "")) == 1
     with pytest.raises(RuntimeError):
         source.fetch_kline_daily("sh601398", "qfq")
+
+
+def test_etf_dividends_retry_and_fallback(monkeypatch, tmp_path):
+    """验证 ETF 分红抓取具备失败重试与备用协议回退能力（防止 510880 单次超时中断 CI）。"""
+    source = MarketDataFetcher(tmp_path)
+    calls = []
+    sample_html = (
+        '<table class="w782 comm cfxq"><tr>'
+        '<td>2026年</td><td>2026-01-20</td><td>2026-01-21</td><td>每10份派现金1.4300元</td>'
+        '</tr></table>'
+    )
+
+    def fake_get_text(url, params=None, headers=None, retries=3):
+        calls.append(url)
+        if url.startswith("https://"):
+            raise RuntimeError("transient TLS reset")
+        return sample_html
+
+    monkeypatch.setattr(source, "_get_text", fake_get_text)
+    df = source._fetch_etf_dividends("510880")
+    assert len(calls) == 2 and calls[0].startswith("https://") and calls[1].startswith("http://")
+    assert len(df) == 1 and df.iloc[0]["ex_date"] == "2026-01-21" and df.iloc[0]["dps"] == pytest.approx(0.143)
