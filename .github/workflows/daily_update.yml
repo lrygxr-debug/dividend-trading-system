@@ -14,8 +14,8 @@ on:
       - 'dashboard_template.html'
       - 'requirements.txt'
   schedule:
-    # 北京时间每个交易日 15:30（UTC 07:30）自动拉取最新收盘行情、10年期国债收益率与每日观点
-    - cron: '30 7 * * 1-5'
+    # 北京时间每个交易日 18:30（UTC 10:30），避开中债 10Y 收益率曲线 17:00–17:30 日终发布窗口
+    - cron: '30 10 * * 1-5'
   workflow_dispatch:
 
 permissions:
@@ -51,7 +51,7 @@ jobs:
         with:
           python-version: "3.15"
 
-      - name: Refresh market data, 10Y Treasury yield, and daily viewpoint
+      - name: Refresh market data, 10Y Treasury yield, and V2.0 briefing
         if: github.event_name != 'push' || steps.changes.outputs.refresh == 'true'
         run: |
           python3 -m pip install --upgrade pip
@@ -62,7 +62,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add docs/index.html output/daily_viewpoint.md output/daily_trading_plan.md data_cache/snapshots/
-          git diff --staged --quiet || git commit -m "chore: daily dividend update $(TZ=Asia/Shanghai date +%Y-%m-%d)"
+          git diff --staged --quiet || git commit -m "chore: daily dividend v2 update $(TZ=Asia/Shanghai date +%Y-%m-%d)"
           git push
 
       - name: Setup Pages

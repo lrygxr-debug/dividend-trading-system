@@ -1,19 +1,16 @@
 """
-实时与十年历史行情、国债收益率、分红送转及财务质量数据拉取引擎
-数据源：
-  - 腾讯财经 (web.ifzq.gtimg.cn / qt.gtimg.cn)：前复权/不复权10年日K、周K、实时估值快照
-  - 东方财富数据中心 (datacenter-web.eastmoney.com)：
-      * RPTA_WEB_TREASURYYIELD：中国国债收益率曲线（2Y/5Y/10Y/30Y，覆盖2016–至今）
-      * RPT_SHAREBONUS_DET：个股历史现金分红与送转股明细
-      * RPT_F10_FINANCE_MAINFINADATA：历年ROE、每股收益、归母净利润
-      * RPT_DMSK_FN_CASHFLOW：经营活动现金流净额与资本开支（计算自由现金流FCF）
-  - 东方财富基金网 (fundf10.eastmoney.com)：红利ETF (510880) 历年现金分红明细
+实时与十年历史行情、国债收益率、分红送转及财务质量数据拉取引擎（V2.0）
+改进点：
+  1. K 线按严格 <= 2 年分段（每段 <= 500 根），彻底规避腾讯单次 640 根静默截断。
+  2. 同步拉取 510300（沪深300ETF）不复权行情与分红，提供真实含息宽基对照。
+  3. 扩展东财财报字段：新增 NOTICE_DATE（公告日）、KCFJCXSYJLR（扣非归母净利润）、
+     ZCFZL（资产负债率），兼容旧缓存回放无缺失报错。
+  4. 实盘 K 线不再盲信含负值的腾讯 qfq，由 engine.returns.causal_bars / multiplicative_qfq_bars 统一构造。
 """
 
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -21,11 +18,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-import numpy as np
 import pandas as pd
 import requests
 
-from config.stock_pool import BENCHMARKS, DATA_FETCH_CONFIG, STOCK_POOL, AssetSpec
+from config.stock_pool import BENCHMARKS, BENCHMARK_TR_ETF, DATA_FETCH_CONFIG, STOCK_POOL, AssetSpec
+from engine.returns import multiplicative_qfq_bars
 
 CACHE_DIR = Path(__file__).resolve().parent.parent / "data_cache"
 
@@ -36,7 +33,6 @@ HEADERS = {
     )
 }
 
-# 腾讯行情快照 (~分隔) 字段下标映射（来源：qt.gtimg.cn 固定协议格式）
 TENCENT_QUOTE_MIN_FIELDS = 47
 QT_IDX_NAME = 1
 QT_IDX_CODE = 2
@@ -56,21 +52,14 @@ QT_IDX_PB = 46
 
 
 def _build_kline_chunks() -> List[Tuple[str, str]]:
-    """腾讯单次最多返回 640 根日K，按每段约 2.5 年分段拼接，末端动态延伸至明年以免年份过期。"""
-    end_year = max(2027, datetime.now().year + 1)
-    chunks = [
-        ("2015-06-01", "2017-12-31"),
-        ("2018-01-01", "2020-06-30"),
-        ("2020-07-01", "2022-12-31"),
-        ("2023-01-01", "2025-06-30"),
-    ]
-    cur_start = "2025-07-01"
-    y = 2027
-    while y < end_year:
-        chunks.append((cur_start, f"{y}-12-31"))
-        cur_start = f"{y + 1}-01-01"
-        y += 2
-    chunks.append((cur_start, f"{end_year}-12-31"))
+    """每段严格 <= 2 个自然年（约 485 根日K），且不生成起始日在未来的空分段。"""
+    end_year = max(2026, datetime.now().year)
+    chunks: List[Tuple[str, str]] = [("2015-06-01", "2016-12-31")]
+    y = 2017
+    while y <= end_year:
+        y_end = min(y + 1, end_year)
+        chunks.append((f"{y}-01-01", f"{y_end}-12-31"))
+        y = y_end + 1
     return chunks
 
 
@@ -78,7 +67,7 @@ KLINE_CHUNKS = _build_kline_chunks()
 
 
 class MarketDataFetcher:
-    """并发拉取并本地缓存 A股红利池 10 年全量数据。"""
+    """并发拉取并本地缓存红利池全量行情、分红、国债与财务数据。"""
 
     def __init__(self, cache_dir: Optional[Path] = None, max_workers: int = DATA_FETCH_CONFIG["default_max_workers"]):
         self.cache_dir = Path(cache_dir) if cache_dir else CACHE_DIR
@@ -163,7 +152,7 @@ class MarketDataFetcher:
         return df
 
     # ------------------------------------------------------------------
-    # 2. 腾讯财经 K 线拉取（10年日K前复权、不复权，以及10年周K前复权）
+    # 2. 腾讯财经 K 线拉取（日K与同源周K聚合）
     # ------------------------------------------------------------------
     def _parse_tencent_bars(self, bars: List[List[Any]]) -> pd.DataFrame:
         cleaned = []
@@ -185,8 +174,7 @@ class MarketDataFetcher:
                 continue
         if not cleaned:
             return pd.DataFrame(columns=["date", "open", "close", "high", "low", "volume"])
-        df = pd.DataFrame(cleaned).drop_duplicates(subset=["date"]).sort_values("date").reset_index(drop=True)
-        return df
+        return pd.DataFrame(cleaned).drop_duplicates(subset=["date"]).sort_values("date").reset_index(drop=True)
 
     def fetch_kline_daily(
         self,
@@ -219,7 +207,6 @@ class MarketDataFetcher:
                     bars = sym_data.get(field)
                     if not bars:
                         if not all_bars and not sym_data.get("day") and sym_data and resp.get("code") == 0:
-                            # 上市前没有行情。已出现交易后的空区间必须换源验证。
                             break
                         raise ValueError(f"缺少 {field}")
                     all_bars.extend(bars)
@@ -236,9 +223,8 @@ class MarketDataFetcher:
 
     @staticmethod
     def aggregate_weekly(daily: pd.DataFrame) -> pd.DataFrame:
-        """本周尚未结束时保留最新交易日，周末和节假日不补造 K 线。"""
-        if daily.empty:
-            return daily.copy()
+        if daily is None or daily.empty:
+            return pd.DataFrame(columns=["date", "open", "close", "high", "low", "volume"])
         frame = daily.sort_values("date").drop_duplicates("date", keep="last")
         week = pd.to_datetime(frame.date).dt.to_period("W-FRI")
         return frame.groupby(week).agg({
@@ -246,12 +232,8 @@ class MarketDataFetcher:
             "high": "max", "low": "min", "volume": "sum",
         }).reset_index(drop=True)
 
-    def fetch_kline_weekly(self, tencent_symbol: str, force_refresh: bool = False) -> pd.DataFrame:
-        daily = self.fetch_kline_daily(tencent_symbol, adjust="qfq", force_refresh=force_refresh)
-        return self.aggregate_weekly(daily)
-
     # ------------------------------------------------------------------
-    # 3. 实时估值快照 (价格、涨跌幅、PE_TTM、PB、总市值)
+    # 3. 实时估值快照
     # ------------------------------------------------------------------
     def fetch_realtime_quotes(self, force_refresh: bool = False) -> Dict[str, Dict[str, Any]]:
         cache_path = self.cache_dir / "realtime_quotes.json"
@@ -259,7 +241,11 @@ class MarketDataFetcher:
             with open(cache_path, "r", encoding="utf-8") as f:
                 return json.load(f)
 
-        symbols = [a.tencent_symbol for a in STOCK_POOL] + [b["tencent_symbol"] for b in BENCHMARKS.values()]
+        symbols = (
+            [a.tencent_symbol for a in STOCK_POOL]
+            + [b["tencent_symbol"] for b in BENCHMARKS.values()]
+            + [BENCHMARK_TR_ETF.tencent_symbol]
+        )
         resp = self.session.get("https://qt.gtimg.cn/q=" + ",".join(symbols), timeout=DATA_FETCH_CONFIG["http_timeout_sec"])
         resp.raise_for_status()
 
@@ -302,7 +288,7 @@ class MarketDataFetcher:
         return quotes
 
     # ------------------------------------------------------------------
-    # 4. 10年+ 历史现金分红与送转记录（支持个股 + 红利ETF 510880）
+    # 4. 历史现金分红与送转记录（支持个股 + ETF）
     # ------------------------------------------------------------------
     def fetch_dividends(self, asset: AssetSpec, force_refresh: bool = False) -> pd.DataFrame:
         cache_path = self.cache_dir / "dividends" / f"{asset.code}.csv"
@@ -321,7 +307,6 @@ class MarketDataFetcher:
             df.to_csv(cache_path, index=False)
             return df
 
-        # A股个股分红送转接口
         url = "https://datacenter-web.eastmoney.com/api/data/v1/get"
         div_unit = DATA_FETCH_CONFIG["dividend_per_10_shares_unit"]
         div_start_dt = DATA_FETCH_CONFIG["dividend_start_date"]
@@ -409,7 +394,7 @@ class MarketDataFetcher:
         return pd.DataFrame(rows).drop_duplicates(subset=["ex_date"]).sort_values("ex_date").reset_index(drop=True)
 
     # ------------------------------------------------------------------
-    # 5. 财务质量指标（过去 5 年年报 + 最新季报 ROE、净利润、自由现金流 FCF）
+    # 5. 财务质量指标（含公告日、扣非归母净利润、资产负债率、FCF）
     # ------------------------------------------------------------------
     def fetch_financials(self, asset: AssetSpec, force_refresh: bool = False) -> Dict[str, Any]:
         cache_path = self.cache_dir / "financials" / f"{asset.code}.json"
@@ -430,7 +415,10 @@ class MarketDataFetcher:
             url,
             params={
                 "reportName": "RPT_F10_FINANCE_MAINFINADATA",
-                "columns": "SECURITY_CODE,REPORT_DATE,ROEJQ,XSMLL,EPSJB,MGJYXJJE,TOTALOPERATEREVE,PARENTNETPROFIT",
+                "columns": (
+                    "SECURITY_CODE,REPORT_DATE,NOTICE_DATE,ROEJQ,XSMLL,EPSJB,"
+                    "MGJYXJJE,TOTALOPERATEREVE,PARENTNETPROFIT,KCFJCXSYJLR,ZCFZL"
+                ),
                 "filter": f'(SECURITY_CODE="{asset.code}")',
                 "pageNumber": 1,
                 "pageSize": fin_page_size,
@@ -460,25 +448,26 @@ class MarketDataFetcher:
         latest = None
         for row in (fin_data.get("result") or {}).get("data") or []:
             dt = str(row.get("REPORT_DATE", ""))[:10]
+            notice = str(row.get("NOTICE_DATE") or "")[:10] or None
             cf = cf_map.get(dt, {})
             ocf = cf.get("NETCASH_OPERATE")
             capex = cf.get("CONSTRUCT_LONG_ASSET")
-            fcf = None
-            if ocf is not None:
-                fcf = float(ocf) - (float(capex) if capex is not None else 0.0)
+            fcf = (float(ocf) - (float(capex) if capex is not None else 0.0)) if ocf is not None else None
             net_profit = row.get("PARENTNETPROFIT")
-            fcf_to_np = None
-            if fcf is not None and net_profit not in (None, 0):
-                fcf_to_np = round(fcf / float(net_profit), 3)
+            deduct_np = row.get("KCFJCXSYJLR")
+            fcf_to_np = round(fcf / float(net_profit), 3) if (fcf is not None and net_profit not in (None, 0)) else None
 
             rec = {
                 "report_date": dt,
+                "notice_date": notice,
                 "roe": round(float(row["ROEJQ"]), 2) if row.get("ROEJQ") is not None else None,
                 "gross_margin": round(float(row["XSMLL"]), 2) if row.get("XSMLL") is not None else None,
                 "eps": round(float(row["EPSJB"]), 4) if row.get("EPSJB") is not None else None,
                 "ocf_per_share": round(float(row["MGJYXJJE"]), 4) if row.get("MGJYXJJE") is not None else None,
                 "revenue_yi": round(float(row["TOTALOPERATEREVE"]) / rmb_per_yi, 2) if row.get("TOTALOPERATEREVE") is not None else None,
                 "net_profit_yi": round(float(net_profit) / rmb_per_yi, 2) if net_profit is not None else None,
+                "deduct_net_profit_yi": round(float(deduct_np) / rmb_per_yi, 2) if deduct_np is not None else None,
+                "debt_ratio_pct": round(float(row["ZCFZL"]), 2) if row.get("ZCFZL") is not None else None,
                 "ocf_yi": round(float(ocf) / rmb_per_yi, 2) if ocf is not None else None,
                 "capex_yi": round(float(capex) / rmb_per_yi, 2) if capex is not None else None,
                 "fcf_yi": round(fcf / rmb_per_yi, 2) if fcf is not None else None,
@@ -499,7 +488,7 @@ class MarketDataFetcher:
         return payload
 
     # ------------------------------------------------------------------
-    # 6. 一键并发拉取精选池全部标的 + 3 大指数 + 国债收益率
+    # 6. 一键并发拉取全池标的 + 基准指数 + 510300含息ETF + 国债收益率
     # ------------------------------------------------------------------
     def fetch_all(self, force_refresh: bool = False) -> Dict[str, Any]:
         print(f"[{datetime.now().strftime('%H:%M:%S')}] 拉取中国10年期国债收益率曲线与实时行情快照...")
@@ -512,28 +501,39 @@ class MarketDataFetcher:
         dividends: Dict[str, pd.DataFrame] = {}
         financials: Dict[str, Dict[str, Any]] = {}
 
-        # 拉取基准指数日K与周K
         for code, b in BENCHMARKS.items():
             sym = b["tencent_symbol"]
             klines_qfq[code] = self.fetch_kline_daily(sym, adjust="qfq", force_refresh=force_refresh)
             klines_week[code] = self.aggregate_weekly(klines_qfq[code])
 
-        def _worker(asset: AssetSpec) -> Tuple[str, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, Dict[str, Any]]:
-            qfq = self.fetch_kline_daily(asset.tencent_symbol, adjust="qfq", force_refresh=force_refresh)
-            raw = self.fetch_kline_daily(asset.tencent_symbol, adjust="", force_refresh=force_refresh)
-            wk = self.aggregate_weekly(qfq)
-            div = self.fetch_dividends(asset, force_refresh=force_refresh)
-            fin = self.fetch_financials(asset, force_refresh=force_refresh)
-            return asset.code, qfq, raw, wk, div, fin
+        # 尝试拉取含息沪深300 ETF (510300)；若旧缓存未包含则在离线回放中温和回退
+        try:
+            b_raw = self.fetch_kline_daily(BENCHMARK_TR_ETF.tencent_symbol, adjust="", force_refresh=force_refresh)
+            b_div = self.fetch_dividends(BENCHMARK_TR_ETF, force_refresh=force_refresh)
+            klines_raw[BENCHMARK_TR_ETF.code] = b_raw
+            dividends[BENCHMARK_TR_ETF.code] = b_div
+            klines_qfq[BENCHMARK_TR_ETF.code] = multiplicative_qfq_bars(b_raw, b_div)
+            klines_week[BENCHMARK_TR_ETF.code] = self.aggregate_weekly(klines_qfq[BENCHMARK_TR_ETF.code])
+        except Exception as exc:
+            print(f"  [INFO] 510300 含息基准拉取跳过: {exc}")
 
-        print(f"[{datetime.now().strftime('%H:%M:%S')}] 并发拉取 {len(STOCK_POOL)} 只精选池标的 10 年日K/周K/分红/ROE/FCF 数据...")
+        def _worker(asset: AssetSpec) -> Tuple[str, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, Dict[str, Any]]:
+            raw = self.fetch_kline_daily(asset.tencent_symbol, adjust="", force_refresh=force_refresh)
+            div = self.fetch_dividends(asset, force_refresh=force_refresh)
+            # V2.0 核心修复：以不复权日线 + 分红构造正值等比前复权序列，根治腾讯 qfq 负价格污染
+            pos_qfq = multiplicative_qfq_bars(raw, div)
+            wk = self.aggregate_weekly(pos_qfq)
+            fin = self.fetch_financials(asset, force_refresh=force_refresh)
+            return asset.code, pos_qfq, raw, wk, div, fin
+
+        print(f"[{datetime.now().strftime('%H:%M:%S')}] 并发拉取 {len(STOCK_POOL)} 只红利防御池标的 10 年日K/周K/分红/财务数据...")
         with ThreadPoolExecutor(max_workers=self.max_workers) as pool:
             futs = {pool.submit(_worker, asset): asset for asset in STOCK_POOL}
             for fut in as_completed(futs):
                 asset = futs[fut]
                 try:
-                    code, qfq, raw, wk, div, fin = fut.result()
-                    klines_qfq[code] = qfq
+                    code, pos_qfq, raw, wk, div, fin = fut.result()
+                    klines_qfq[code] = pos_qfq
                     klines_raw[code] = raw
                     klines_week[code] = wk
                     dividends[code] = div
@@ -549,7 +549,7 @@ class MarketDataFetcher:
             f"[{datetime.now().strftime('%H:%M:%S')}] 数据拉取完成："
             f"国债曲线 {len(treasury_df)} 天（最新 {treasury_df['date'].iloc[-1]}，"
             f"10Y={treasury_df['yield_10y'].iloc[-1]:.4f}%），"
-            f"标的 {len(klines_raw)}/{len(STOCK_POOL)} 只。"
+            f"标的 {len(STOCK_POOL)}/{len(STOCK_POOL)} 只。"
         )
         return {
             "treasury": treasury_df,

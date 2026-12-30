@@ -1,32 +1,29 @@
 """
-仓位管理、A股 FIFO 分红税优化、三种资金分配方案与 9–15 年股息覆盖生活费复利推演引擎
-严格对应图片2：
-  - 第1节：终极目标（每年股息收入逐步覆盖生活支出，常见周期 9–15 年）
-  - 第4节：实操阈值（红利ETF 10% / 高股息个股 20%）
-  - 第5节：税务与交易提醒（A股 <30天 20% / 1–12个月 10% / >12个月 0% + FIFO先入先出）
-  - 第6节：三种经典资金分配思路（A专注高股息 / B红利为主+宽基 / C均衡配置）
-  - 第7节：品种选择路径（①入门红利ETF -> ②进阶央国企 -> ③熟练高股息民企）
-  - 图3 ATR 波动率头寸规模管理
+V2.0 50% 红利防御仓配置引擎、A股 FIFO 税务校验与随机蒙特卡洛规划器
+
+核心升级：
+  1. 实盘配置 100% 调用 engine/policy.py（与历史回测完全同源）：
+     - 硬性排除 TRAP_EXIT 与 PAUSE_REVIEW 标的（目标权重 = 0%）；
+     - 合并大类行业（金融/能源/交运/公用/消费/医药）并穿透 510880 底层权重，单大类穿透上限 <= 35%；
+     - 按用户资金精确折算 100 股整手数与可执行提示（解决 8万–24万中小资金实盘落地）。
+  2. 修正 FIFO 税务计算：显式区分「本持仓周期是否跨过除息日」（未跨除息日无红利税）。
+  3. 废弃 9.8% 无波动确定性自由幻觉，改用含通胀、波动率、税后系数、0% 幻想波段 Alpha 的
+     随机蒙特卡洛现金流推演（返回 18 年达标概率与 P10 / P50 / P90 实际购买力年股息）。
 """
 
 from __future__ import annotations
 
+from collections import defaultdict
 from typing import Any, Dict, List
 
 import numpy as np
 
-from config.stock_pool import ALLOCATION_PLANS, STRATEGY_CONFIG
+from config.stock_pool import ALLOCATION_PLANS, ETF_SECTOR_LOOKTHROUGH, STOCK_POOL_MAP, STRATEGY_CONFIG
+from engine.policy import allocate_constrained_weights, compute_v2_weight_score
 
 
 def dividend_tax_rate_by_days(holding_days: int, is_etf: bool = False) -> float:
-    """
-    仅供天数滑块近似演示。按交易日期的回测使用 engine.ledger。
-      - 场内红利ETF：基金层面已代扣，个人买卖ETF无持股期限补税差异（按0%额外补税处理）
-      - A股个股（按FIFO先入先出）：
-          * <= 30 天：20%
-          * 31 天 ~ 365 天（1年含）：10%
-          * > 365 天（超过1年）：0%（免征）
-    """
+    """天数近似税率（实盘与回测严格按自然月/年对日 FIFO，见 engine/ledger.py）。"""
     if is_etf:
         return 0.0
     if holding_days <= STRATEGY_CONFIG["dividend_tax_short_days"]:
@@ -39,13 +36,15 @@ def dividend_tax_rate_by_days(holding_days: int, is_etf: bool = False) -> float:
 def compute_fifo_tax_impact(
     pretax_dividend_yield: float,
     holding_days: int,
-    annual_turnover: float = 0.3,
+    annual_turnover: float = 0.15,
     is_etf: bool = False,
+    crossed_ex_div: bool = True,
 ) -> Dict[str, Any]:
-    """计算给定持有时长与换手频率下的情景税后股息率与交易成本损耗。"""
-    tax_rate = dividend_tax_rate_by_days(holding_days, is_etf=is_etf)
-    after_tax_yield = pretax_dividend_yield * (1.0 - tax_rate)
-    # 估算双边交易成本（买入佣金 + 卖出佣金 + 个股卖出印花税）
+    """计算给定持有天数、换手与是否经历除息日下的真实税负与双边摩擦成本。"""
+    raw_tax_rate = dividend_tax_rate_by_days(holding_days, is_etf=is_etf)
+    eff_tax_rate = raw_tax_rate if crossed_ex_div else 0.0
+    after_tax_yield = pretax_dividend_yield * (1.0 - eff_tax_rate)
+
     round_trip_cost_pct = (
         (STRATEGY_CONFIG["commission_rate"] * 2.0 + (0.0 if is_etf else STRATEGY_CONFIG["stamp_duty_sell"]))
         * 100.0
@@ -56,17 +55,20 @@ def compute_fifo_tax_impact(
     short_days = STRATEGY_CONFIG["dividend_tax_short_days"]
     mid_days = STRATEGY_CONFIG["dividend_tax_mid_days"]
     if is_etf:
-        tip = f"红利ETF不受个人持股期限补税影响，更适合偏低频（≥{STRATEGY_CONFIG['etf_swing_min_pct']:.0f}%空间）周K波段。"
+        tip = "红利ETF在基金层面完税，个人卖出无持股期限补税差异，最适合作为中小资金底仓与再平衡工具。"
+    elif not crossed_ex_div:
+        tip = "本持有周期未跨过除息日，卖出不触发红利税补缴（仅付双边佣金与万5印花税）。"
     elif holding_days <= short_days:
-        tip = f"高税警告：持股≤{short_days}天卖出将按FIFO补缴20%红利税，实际按账户批次与自然月复核。"
+        tip = f"高税警告：跨除息日且持股≤{short_days}天卖出将按同账户 FIFO 补缴 20% 红利税；除非触发 TrapGuard 基本面硬退出，否则勿短期卖出。"
     elif holding_days <= mid_days:
-        tip = f"中税提示：持股1–12个月卖出需按FIFO补缴10%红利税；波段空间不足{STRATEGY_CONFIG['stock_swing_min_pct']:.0f}%时切勿折腾。"
+        tip = "中税提示：跨除息日且持股 1–12 个月卖出按 FIFO 补缴 10% 红利税；半年度再平衡优先使用满 1 年免税批次或新增资金补低配。"
     else:
-        tip = "天数情景估算为免税。按自然年复核，卖出时老批次优先扣减。"
+        tip = "持股满 1 年以上按自然年对日免征个人红利税；注意同账户老批次卖出后，后续剩余份额按各自买入日继续计期。"
 
     return {
         "pretax_yield_pct": round(pretax_dividend_yield, 2),
-        "tax_rate_pct": round(tax_rate * 100.0, 1),
+        "crossed_ex_div": bool(crossed_ex_div),
+        "tax_rate_pct": round(eff_tax_rate * 100.0, 1),
         "after_tax_yield_pct": round(after_tax_yield, 2),
         "annual_trading_friction_pct": round(annual_friction_pct, 3),
         "net_effective_yield_pct": round(net_yield, 2),
@@ -79,209 +81,240 @@ def build_portfolio_allocations(
     total_capital: float = STRATEGY_CONFIG["default_portfolio_capital_rmb"],
 ) -> Dict[str, Any]:
     """
-    结合图2第六节三种资金分配思路 + 图3 ATR波动率倒数头寸规模管理，
-    为当前市场状态生成具体到每只标的的建议仓位与金额（元）。
+    专为「50% 红利防御仓」生成 A/B/C 三套 V2.0 配置方案：
+      - 硬性剔除 TRAP_EXIT 与 PAUSE_REVIEW 标的（目标权重 = 0%）；
+      - 先计算 510880 底层行业穿透敞口，再用 engine.policy.allocate_constrained_weights
+        在单股<=15% 与 穿透大类行业<=35% 约束下对个股定权；
+      - 精确计算每只标的 100 股整手数与中小资金可执行状态。
     """
-    by_tier: Dict[str, List[Dict[str, Any]]] = {
-        "cash_bond": [],
-        "entry_etf": [],
-        "advanced_soe": [],
-        "expert_private": [],
-    }
-    latest_cgb_10y = None
+    by_tier: Dict[str, List[Dict[str, Any]]] = {"cash_bond": [], "entry_etf": [], "core_stock": []}
+    excluded_review: List[Dict[str, Any]] = []
+
     for item in analyzed_assets:
-        if latest_cgb_10y is None and item["fundamental"].get("current_cgb_10y") is not None:
-            latest_cgb_10y = float(item["fundamental"]["current_cgb_10y"])
         tier = item["asset"]["tier"]
+        rev = item["fundamental"].get("review") or {}
+        status = rev.get("status", "ELIGIBLE")
+        if tier == "core_stock" and status != "ELIGIBLE":
+            excluded_review.append({
+                "code": item["asset"]["code"],
+                "name": item["asset"]["name"],
+                "status": status,
+                "status_label": rev.get("status_label", "暂停新增"),
+                "flags": rev.get("flags", []),
+            })
+            continue
         if tier in by_tier:
             by_tier[tier].append(item)
 
-    max_per_sector = STRATEGY_CONFIG["portfolio_max_per_sector"]
-    atr_min = STRATEGY_CONFIG["portfolio_atr_min_pct"]
-    atr_max = STRATEGY_CONFIG["portfolio_atr_max_pct"]
-    atr_fallback = STRATEGY_CONFIG["portfolio_atr_fallback_pct"]
+    # 对通过安全门禁的核心个股按 V2.0 同源得分（可持续利差 × 质量 / 波动率）降序排列
+    eligible_stocks = sorted(
+        by_tier["core_stock"],
+        key=lambda x: float(x["signal"].get("v2_weight_score", 0.0)),
+        reverse=True,
+    )
+    bond_candidates = by_tier["cash_bond"]
+    etf_candidates = by_tier["entry_etf"]
 
-    # 每个权益分层内部按「股债利差核心分(55%) + 大企业央国企质量(30%) + 综合分(15%)」[经验值]选优，并按质量/ATR% 波动率倒数定权
-    def _pick_and_weight(candidates: List[Dict[str, Any]], max_n: int) -> List[Dict[str, Any]]:
-        if not candidates:
-            return []
-        ranked = sorted(
-            candidates,
-            key=lambda x: (
-                float(x["fundamental"].get("spread_score", x["fundamental"]["fundamental_score"])) * 0.55
-                + float(x["fundamental"].get("quality_score", x["fundamental"]["fundamental_score"])) * 0.30
-                + float(x["signal"]["composite_score"]) * 0.15
-            ),
-            reverse=True,
-        )
-        # 优先保证同行业最多选 max_per_sector 只以分散行业风险
-        picked: List[Dict[str, Any]] = []
-        sector_cnt: Dict[str, int] = {}
-        for x in ranked:
-            sec = x["asset"]["sector"]
-            if sector_cnt.get(sec, 0) >= max_per_sector:
-                continue
-            picked.append(x)
-            sector_cnt[sec] = sector_cnt.get(sec, 0) + 1
-            if len(picked) >= max_n:
-                break
-
-        raw_w = []
-        for x in picked:
-            atr_pct = (x["signal"]["daily"].get("volatility") or {}).get("atr_pct") or atr_fallback
-            atr_pct = max(atr_min, min(float(atr_pct), atr_max))
-            q = (
-                float(x["fundamental"].get("spread_score", 60.0)) * 0.65
-                + float(x["fundamental"].get("quality_score", 60.0)) * 0.35
-            )
-            raw_w.append(max(40.0, q) / atr_pct)
-        s = sum(raw_w) or 1.0
-        result = []
-        for x, w in zip(picked, raw_w):
-            result.append(
-                {
-                    "code": x["asset"]["code"],
-                    "name": x["asset"]["name"],
-                    "sector": x["asset"]["sector"],
-                    "tier_label": x["asset"]["tier_label"],
-                    "weight_in_bucket": w / s,
-                    "div_yield": x["fundamental"]["effective_div_yield"],
-                    "spread": x["fundamental"]["effective_spread"],
-                    "action_label": x["signal"]["action_label"],
-                    "core_ratio": x["asset"]["core_ratio"],
-                }
-            )
-        return result
-
-    top_bond = _pick_and_weight(by_tier["cash_bond"], STRATEGY_CONFIG["portfolio_top_bond_count"])
-    top_etf = _pick_and_weight(by_tier["entry_etf"], 1)
-    top_soe = _pick_and_weight(by_tier["advanced_soe"], STRATEGY_CONFIG["portfolio_top_soe_count"])
-    top_priv = _pick_and_weight(by_tier["expert_private"], 1)
-
-    broad_idx_dy = STRATEGY_CONFIG["broad_index_est_div_yield_pct"]
-    broad_idx_spread = round(broad_idx_dy - latest_cgb_10y, 2) if latest_cgb_10y is not None else 0.85
+    lot_size = STRATEGY_CONFIG["board_lot_shares"]
+    max_per_broad = STRATEGY_CONFIG["max_per_broad_sector"]
 
     plans_out: Dict[str, Any] = {}
     for plan_id, plan in ALLOCATION_PLANS.items():
         buckets = plan["buckets"]
-        holdings = []
-        weighted_yield = 0.0
+        w_bond_bucket = float(buckets["cash_bond"])
+        w_etf_bucket = float(buckets["entry_etf"])
+        w_stock_bucket = float(buckets["core_stock"])
+        max_stocks = int(plan["max_stocks"])
+        max_bonds = int(plan["max_bond_etfs"])
 
-        for b_key, items in [
-            ("cash_bond", top_bond),
-            ("entry_etf", top_etf),
-            ("advanced_soe", top_soe),
-            ("expert_private", top_priv),
-        ]:
-            b_weight = buckets.get(b_key, 0.0)
-            if b_weight <= 0 or not items:
-                continue
-            for it in items:
-                w_total = b_weight * it["weight_in_bucket"]
-                amt = total_capital * w_total
-                y = float(it["div_yield"] or 0.0)
-                weighted_yield += w_total * y
-                holdings.append(
-                    {
-                        "code": it["code"],
-                        "name": it["name"],
-                        "sector": it["sector"],
-                        "tier_label": it["tier_label"],
-                        "weight_pct": round(w_total * 100.0, 2),
-                        "amount_rmb": round(amt, 0),
-                        "core_amount_rmb": round(amt * it["core_ratio"], 0),
-                        "swing_amount_rmb": round(amt * (1.0 - it["core_ratio"]), 0),
-                        "div_yield": y,
-                        "spread": it["spread"],
-                        "action_label": it["action_label"],
-                    }
+        holdings: List[Dict[str, Any]] = []
+        existing_sec: Dict[str, float] = defaultdict(float)
+
+        # 1. 红利 ETF 桶（先计入穿透大类行业敞口，确保后续个股不会叠加超 35%）
+        if w_etf_bucket > 0 and etf_candidates:
+            etf_item = etf_candidates[0]
+            etf_code = etf_item["asset"]["code"]
+            if etf_code in ETF_SECTOR_LOOKTHROUGH:
+                for sec, ratio in ETF_SECTOR_LOOKTHROUGH[etf_code].items():
+                    existing_sec[sec] += w_etf_bucket * ratio
+            holdings.append(_format_holding(etf_item, w_etf_bucket, total_capital, lot_size))
+
+        # 2. 核心精选个股桶（硬排除待复核标的 + 大类行业合并限额 + 穿透投影定权）
+        unallocated_stock_budget = 0.0
+        if w_stock_bucket > 0 and max_stocks > 0 and eligible_stocks:
+            picked: List[Dict[str, Any]] = []
+            broad_cnt: Dict[str, int] = defaultdict(int)
+            for x in eligible_stocks:
+                bsec = x["asset"]["broad_sector"]
+                if broad_cnt[bsec] >= max_per_broad:
+                    continue
+                picked.append(x)
+                broad_cnt[bsec] += 1
+                if len(picked) >= max_stocks:
+                    break
+
+            raw_scores = {
+                x["asset"]["code"]: compute_v2_weight_score(
+                    x["fundamental"]["effective_spread"],
+                    x["fundamental"]["quality_score"],
+                    x["trend_vol"]["vol_60d_annual"],
                 )
-
-        if buckets.get("broad_index", 0.0) > 0:
-            bw = buckets["broad_index"]
-            amt = total_capital * bw
-            weighted_yield += bw * broad_idx_dy
-            holdings.append(
-                {
-                    "code": "510300",
-                    "name": "沪深300ETF（宽基配置）",
-                    "sector": "宽基指数",
-                    "tier_label": "风格平衡·宽基指数",
-                    "weight_pct": round(bw * 100.0, 2),
-                    "amount_rmb": round(amt, 0),
-                    "core_amount_rmb": round(amt * 0.7, 0),
-                    "swing_amount_rmb": round(amt * 0.3, 0),
-                    "div_yield": broad_idx_dy,
-                    "spread": broad_idx_spread,
-                    "action_label": "宽基分散，相关性会变化",
-                }
+                for x in picked
+            }
+            w_map = allocate_constrained_weights(
+                raw_scores,
+                STOCK_POOL_MAP,
+                bucket_budget=w_stock_bucket,
+                existing_sector_exposure=existing_sec,
             )
+            allocated_sum = sum(w_map.values())
+            unallocated_stock_budget = max(0.0, w_stock_bucket - allocated_sum)
+            item_by_code = {x["asset"]["code"]: x for x in picked}
+            for code, w_val in w_map.items():
+                holdings.append(_format_holding(item_by_code[code], w_val, total_capital, lot_size))
+        elif w_stock_bucket > 0:
+            unallocated_stock_budget = w_stock_bucket
+
+        # 若因多数个股进入复核/行业触顶导致个股桶有剩余额度，自动顺延泊入现金债基（绝不硬买风险股！）
+        # 债基单手通常约 10,000–11,000 元，中小资金若预算 < 25,000 元自动集中为 1 只利率债/货基 ETF 以确保整手可执行
+        actual_bond_budget = w_bond_bucket + unallocated_stock_budget
+        if actual_bond_budget > 0 and bond_candidates:
+            bond_rmb = total_capital * actual_bond_budget
+            eff_max_bonds = 1 if bond_rmb < 25_000.0 else max_bonds
+            sel_bonds = bond_candidates[:eff_max_bonds]
+            each_w = actual_bond_budget / len(sel_bonds)
+            for b_item in sel_bonds:
+                holdings.append(_format_holding(b_item, each_w, total_capital, lot_size))
 
         holdings.sort(key=lambda r: r["weight_pct"], reverse=True)
+        weighted_yield = sum((h["weight_pct"] / 100.0) * float(h["div_yield"] or 0.0) for h in holdings)
         est_annual_div = total_capital * (weighted_yield / 100.0)
+        unexec_count = sum(1 for h in holdings if not h["lot_executable"])
+
         plans_out[plan_id] = {
             "id": plan_id,
             "name": plan["name"],
             "description": plan["description"],
             "base_capital_rmb": float(total_capital),
             "buckets": {k: round(v * 100.0, 1) for k, v in buckets.items()},
+            "unallocated_to_cash_pct": round(unallocated_stock_budget * 100.0, 2),
             "expected_portfolio_yield_pct": round(weighted_yield, 2),
             "est_annual_dividend_rmb": round(est_annual_div, 0),
+            "unexecutable_lot_count": unexec_count,
+            "excluded_review_stocks": excluded_review,
             "holdings": holdings,
         }
 
     return plans_out
 
 
+def _format_holding(item: Dict[str, Any], weight: float, total_capital: float, lot_size: int) -> Dict[str, Any]:
+    a = item["asset"]
+    f = item["fundamental"]
+    tv = item.get("trend_vol") or {}
+    price = float(f.get("current_price") or 0.0)
+    amt = total_capital * weight
+    lots = int(amt // (price * lot_size)) if price > 0 else 0
+    shares = lots * lot_size
+    lot_amt = round(shares * price, 0)
+    return {
+        "code": a["code"],
+        "name": a["name"],
+        "sector": a["sector"],
+        "broad_sector": a["broad_sector"],
+        "tier_label": a["tier_label"],
+        "price": round(price, 3),
+        "weight_pct": round(weight * 100.0, 2),
+        "amount_rmb": round(amt, 0),
+        "suggested_lots": lots,
+        "suggested_shares": shares,
+        "actual_lot_amount_rmb": lot_amt,
+        "lot_executable": bool(lots >= 1),
+        "div_yield": float(f.get("effective_div_yield") or 0.0),
+        "spread": float(f.get("effective_spread") or 0.0),
+        "vol_60d_pct": tv.get("vol_60d_pct"),
+        "status": (f.get("review") or {}).get("status", "ELIGIBLE"),
+        "status_label": (f.get("review") or {}).get("status_label", "可配置"),
+    }
+
+
 def simulate_dividend_freedom(
     initial_capital: float = STRATEGY_CONFIG["default_portfolio_capital_rmb"],
     annual_contribution: float = STRATEGY_CONFIG["default_annual_contribution_rmb"],
     target_annual_expense: float = STRATEGY_CONFIG["default_annual_expense_rmb"],
-    dividend_yield_pct: float = 4.8,
-    dividend_growth_pct: float = 3.0,
-    swing_alpha_pct: float = 2.0,
+    dividend_yield_pct: float = STRATEGY_CONFIG["default_sim_yield_pct"],
+    dividend_growth_pct: float = STRATEGY_CONFIG["default_sim_div_growth_pct"],
+    annual_volatility_pct: float = STRATEGY_CONFIG["default_sim_volatility_pct"],
+    inflation_pct: float = STRATEGY_CONFIG["default_sim_inflation_pct"],
+    after_tax_ratio: float = STRATEGY_CONFIG["default_sim_after_tax_ratio"],
     years: int = 18,
+    n_paths: int = 2000,
+    seed: int = 20261230,
 ) -> Dict[str, Any]:
     """
-    图2第1节终极目标推演：
-    「攒股本 -> 吃股息 -> 复投/低频做差价 -> 增加股本 -> 股息覆盖生活支出（常见9–15年）」
+    V2.0 随机蒙特卡洛股息覆盖推演（含通胀、波动率、税后系数，默认 0% 幻想波段 Alpha）。
+    输出按实际购买力折算的 P10 / P50 / P90 年度股息路径与 18 年达标概率。
     """
-    capital = float(initial_capital)
-    y_rate = dividend_yield_pct / 100.0
-    g_rate = dividend_growth_pct / 100.0
-    alpha_rate = swing_alpha_pct / 100.0
+    rng = np.random.default_rng(seed)
+    dy = float(dividend_yield_pct) / 100.0
+    g_div = float(dividend_growth_pct) / 100.0
+    vol = max(0.0, float(annual_volatility_pct) / 100.0)
+    infl = max(0.0, float(inflation_pct) / 100.0)
+    tax_k = float(np.clip(after_tax_ratio, 0.70, 1.0))
 
-    timeline = []
-    freedom_year = None
+    cap = np.full(n_paths, float(initial_capital), dtype=float)
+    hit_year = np.full(n_paths, 999, dtype=int)
+    timeline: List[Dict[str, Any]] = []
+
     for yr in range(1, years + 1):
-        div_income = capital * y_rate
-        swing_gain = capital * alpha_rate
-        price_growth = capital * g_rate
-        coverage_pct = (div_income / target_annual_expense) * 100.0 if target_annual_expense > 0 else 100.0
-        if freedom_year is None and div_income >= target_annual_expense:
-            freedom_year = yr
-        timeline.append(
-            {
-                "year": yr,
-                "start_capital": round(capital, 0),
-                "annual_dividend": round(div_income, 0),
-                "swing_reinvest": round(swing_gain, 0),
-                "end_capital": round(capital + div_income + swing_gain + price_growth + annual_contribution, 0),
-                "coverage_pct": round(coverage_pct, 1),
-            }
-        )
-        # 股息全额复投 + 低频差价利润充实本金 + 每年新增储蓄
-        capital = capital + div_income + swing_gain + price_growth + annual_contribution
+        infl_factor = (1.0 + infl) ** (yr - 1)
+        exp_nominal = float(target_annual_expense) * infl_factor
+        add_nominal = float(annual_contribution) * infl_factor
+
+        div_nominal = cap * dy * tax_k
+        div_real = div_nominal / infl_factor
+        cap_real = cap / infl_factor
+        hit_year = np.where((hit_year == 999) & (div_nominal >= exp_nominal), yr, hit_year)
+
+        p10, p50, p90 = np.percentile(div_real, [10, 50, 90])
+        c50 = float(np.median(cap_real))
+        cov50 = (float(p50) / float(target_annual_expense) * 100.0) if target_annual_expense > 0 else 100.0
+        timeline.append({
+            "year": yr,
+            "real_div_p10": round(float(p10), 0),
+            "real_div_p50": round(float(p50), 0),
+            "real_div_p90": round(float(p90), 0),
+            "real_capital_p50": round(c50, 0),
+            "coverage_p50_pct": round(cov50, 1),
+        })
+
+        if vol > 0:
+            z = rng.standard_normal(n_paths)
+            price_mult = np.exp((g_div - 0.5 * vol * vol) + vol * z)
+        else:
+            price_mult = 1.0 + g_div
+        cap = cap * price_mult + div_nominal + add_nominal
+
+    reached = hit_year < 999
+    prob_pct = round(float(reached.mean() * 100.0), 1)
+    median_yr = int(np.median(hit_year[reached])) if reached.any() else None
+    p90_yr = int(np.percentile(hit_year[reached], 90)) if reached.any() else None
 
     return {
+        "model": "stochastic_monte_carlo_v2",
+        "n_paths": n_paths,
         "params": {
             "initial_capital": initial_capital,
             "annual_contribution": annual_contribution,
             "target_annual_expense": target_annual_expense,
             "dividend_yield_pct": dividend_yield_pct,
             "dividend_growth_pct": dividend_growth_pct,
-            "swing_alpha_pct": swing_alpha_pct,
+            "annual_volatility_pct": annual_volatility_pct,
+            "inflation_pct": inflation_pct,
+            "after_tax_ratio": after_tax_ratio,
         },
-        "freedom_year": freedom_year,
+        "prob_freedom_pct": prob_pct,
+        "median_hit_year": median_yr,
+        "p90_hit_year": p90_yr,
         "timeline": timeline,
     }

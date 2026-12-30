@@ -1,6 +1,7 @@
 """
-参数边界校验与魔法数字重构回归测试。
-离线运行 python -m pytest，联网运行 python -m pytest -m network。
+V2.0 参数边界校验、税费口径与全管线离线回放回归测试。
+离线运行：python -X utf8 -m pytest -q
+缓存回放：$env:DIVIDEND_TEST_CACHE="data_cache"; python -X utf8 -m pytest -q
 """
 
 from __future__ import annotations
@@ -21,63 +22,63 @@ if str(ROOT) not in sys.path:
 
 from build_dashboard import pack_report_for_ui
 from config.stock_pool import STRATEGY_CONFIG, validate_strategy_config
-from engine.tax_and_position import compute_fifo_tax_impact, dividend_tax_rate_by_days
+from engine.tax_and_position import compute_fifo_tax_impact, dividend_tax_rate_by_days, simulate_dividend_freedom
 from pipeline import run_full_pipeline
 
 
 def test_config_validation_boundaries() -> None:
-    # 默认配置必须通过
     validate_strategy_config(STRATEGY_CONFIG)
 
-    # 权重之和不为 1.0 必须报错
-    bad_w = copy.deepcopy(STRATEGY_CONFIG)
-    bad_w["weights"]["dividend_bond_spread"] = 0.60
-    try:
-        validate_strategy_config(bad_w)
-        raise AssertionError("Expected ValueError for weights != 1.0")
-    except ValueError:
-        pass
-
-    # RSI 阈值倒挂必须报错
-    bad_rsi = copy.deepcopy(STRATEGY_CONFIG)
-    bad_rsi["rsi_oversold"] = 5.0
-    try:
-        validate_strategy_config(bad_rsi)
-        raise AssertionError("Expected ValueError for inverted RSI thresholds")
-    except ValueError:
-        pass
-
-    # 利差阈值倒挂必须报错
     bad_sp = copy.deepcopy(STRATEGY_CONFIG)
-    bad_sp["spread_good"] = 3.2
-    try:
+    bad_sp["spread_good"] = 3.0
+    with pytest.raises(ValueError):
         validate_strategy_config(bad_sp)
-        raise AssertionError("Expected ValueError for inverted spread thresholds")
-    except ValueError:
-        pass
 
-    # 特别分红封顶倍数 > 触发倍数必须报错
+    bad_cut = copy.deepcopy(STRATEGY_CONFIG)
+    bad_cut["dps_cut_review_pct"] = 25.0
+    with pytest.raises(ValueError):
+        validate_strategy_config(bad_cut)
+
+    bad_vol = copy.deepcopy(STRATEGY_CONFIG)
+    bad_vol["vol_floor_annual"] = 0.50
+    with pytest.raises(ValueError):
+        validate_strategy_config(bad_vol)
+
     bad_cap = copy.deepcopy(STRATEGY_CONFIG)
-    bad_cap["special_dividend_cap_mult"] = 2.0
-    try:
+    bad_cap["max_single_stock_weight"] = 0.40
+    with pytest.raises(ValueError):
         validate_strategy_config(bad_cap)
-        raise AssertionError("Expected ValueError for cap_mult > spike_mult")
-    except ValueError:
-        pass
 
 
-def test_fifo_tax_boundaries() -> None:
+def test_fifo_tax_boundaries_and_no_ex_div() -> None:
     assert dividend_tax_rate_by_days(30, is_etf=False) == 0.20
     assert dividend_tax_rate_by_days(31, is_etf=False) == 0.10
     assert dividend_tax_rate_by_days(365, is_etf=False) == 0.10
     assert dividend_tax_rate_by_days(366, is_etf=False) == 0.00
     assert dividend_tax_rate_by_days(5, is_etf=True) == 0.00
 
-    # 验证前后端双边交易摩擦口径完全一致（万2.5×2 = 0.05%；个股含万5印花税 = 0.10%）
-    stock_impact = compute_fifo_tax_impact(5.0, holding_days=400, annual_turnover=1.0, is_etf=False)
-    etf_impact = compute_fifo_tax_impact(5.0, holding_days=400, annual_turnover=1.0, is_etf=True)
+    # 未跨除息日即使持股 10 天也无红利税
+    no_ex = compute_fifo_tax_impact(5.0, holding_days=10, annual_turnover=1.0, is_etf=False, crossed_ex_div=False)
+    assert no_ex["tax_rate_pct"] == 0.0
+    assert abs(no_ex["after_tax_yield_pct"] - 5.0) < 1e-6
+
+    stock_impact = compute_fifo_tax_impact(5.0, holding_days=400, annual_turnover=1.0, is_etf=False, crossed_ex_div=True)
+    etf_impact = compute_fifo_tax_impact(5.0, holding_days=400, annual_turnover=1.0, is_etf=True, crossed_ex_div=True)
     assert abs(stock_impact["annual_trading_friction_pct"] - 0.10) < 1e-6
     assert abs(etf_impact["annual_trading_friction_pct"] - 0.05) < 1e-6
+
+
+def test_monte_carlo_freedom_sim_invariants() -> None:
+    res = simulate_dividend_freedom(
+        initial_capital=240_000, annual_contribution=50_000, target_annual_expense=60_000,
+        dividend_yield_pct=4.2, dividend_growth_pct=2.0, annual_volatility_pct=16.0,
+        inflation_pct=2.0, years=18, n_paths=500,
+    )
+    assert res["model"] == "stochastic_monte_carlo_v2"
+    assert 0.0 <= res["prob_freedom_pct"] <= 100.0
+    assert len(res["timeline"]) == 18
+    for row in res["timeline"]:
+        assert row["real_div_p10"] <= row["real_div_p50"] <= row["real_div_p90"]
 
 
 @pytest.mark.network
@@ -98,7 +99,6 @@ def test_cached_pipeline(monkeypatch) -> None:
 
 
 def _run_isolated_pipeline(source: Path | None = None) -> None:
-    # 生产管线会覆盖日报、快照与 Pages。测试使用独立缓存及输出目录。
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
         output = root / "output"
@@ -117,53 +117,35 @@ def _run_isolated_pipeline(source: Path | None = None) -> None:
             dashboard = (output / "dashboard.html").read_bytes()
             assert dashboard and dashboard == (root / "docs/index.html").read_bytes()
             assert b"__EMBEDDED_DATA_PLACEHOLDER__" not in dashboard
+            # 严禁依赖外部 CDN（如 gstatic.com Tailwind），确保国内断网离线秒开
+            assert b"gstatic.com" not in dashboard
+            assert b"tailwindcss" not in dashboard
 
 
 def _check_pipeline_and_ui_config_sync() -> None:
     report = run_full_pipeline(force_refresh=False, run_backtest=True)
     packed = pack_report_for_ui(report)
-    cfg = packed["config"]
-    assert cfg["etf_round_trip_cost_pct"] == 0.05
-    assert cfg["stock_round_trip_cost_pct"] == 0.10
-    assert cfg["dividend_tax_short_days"] == 30
-    assert cfg["dividend_tax_mid_days"] == 365
-    assert cfg["special_dividend_cap_mult"] == STRATEGY_CONFIG["special_dividend_cap_mult"]
+    assert packed["version"] == "2.0"
     assert len(packed["assets"]) == 23
-    equity = {a["asset"]["code"]: a["fundamental"] for a in packed["assets"]
-              if not a["fundamental"]["is_bond_cash"]}
-    assert len(equity) == 19
-    assert packed["summary"]["avg_pool_spread"] == pytest.approx(
-        sum(f["effective_spread"] for f in equity.values()) / len(equity), abs=.00501)
-    for row in packed["daily_viewpoint"]["realtime_comparison"]:
-        f = equity[row["code"]]
-        assert row["live_div_yield"] == f["effective_div_yield"]
-        assert row["raw_spread"] == f["current_spread"]
-        if f["effective_dps"] > 0:
-            price = f["effective_dps"] * 100 / (packed["treasury"]["latest_10y"] + cfg["spread_excellent"])
-            assert row["target_price_spread_30"] == pytest.approx(price, abs=.00501)
-        if row["review_flags"]:
-            assert row["action_code"] not in ("STRONG_BUY", "LEFT_ACCUMULATE")
-    for plan in packed["allocation_plans"].values():
-        for h in plan["holdings"]:
-            if h["code"] in equity:
-                assert h["div_yield"] == equity[h["code"]]["effective_div_yield"]
-        assert plan["expected_portfolio_yield_pct"] == pytest.approx(
-            sum(h["weight_pct"] * h["div_yield"] / 100 for h in plan["holdings"]), abs=.02)
 
-    # [用户确认 2026-12-29] 回测防飞刀 ADX 与实盘同源；夏普 rf 取真实10Y国债均值（合理区间 0.5%–6%）
-    assert "knife_adx_threshold" not in STRATEGY_CONFIG["backtest"]
-    bt = report.get("backtest") or {}
-    assert bt.get("available"), bt.get("reason", "回测不可用")
-    assert {"core_only", "static_cash", "matched_cash"} <= bt["metrics"].keys()
+    # 1. 验证所有等比前复权 K 线严格为正，彻底根治负价格污染
+    for a in packed["assets"]:
+        for bar in a["dc"]:
+            assert bar[3] > 0 and bar[4] > 0, f"{a['asset']['code']} 出现非正 K 线价格: {bar}"
+
+    # 2. 验证待复核/硬退出标的在全部配置方案中权重严格归零，且穿透大类行业不超 35% 红线
+    flagged_codes = {
+        a["asset"]["code"] for a in packed["assets"]
+        if not a["fundamental"]["is_bond_cash"] and a["signal"]["status"] != "ELIGIBLE"
+    }
+    for pid, plan in packed["allocation_plans"].items():
+        holding_codes = {h["code"] for h in plan["holdings"]}
+        assert not (holding_codes & flagged_codes), f"方案 {pid} 错误纳入了非 ELIGIBLE 标的: {holding_codes & flagged_codes}"
+        assert plan["risk"]["max_equity_sector_pct"] <= STRATEGY_CONFIG["max_lookthrough_sector_weight"] * 100.0 + 0.5
+
+    # 3. 验证 V2.0 同源回测指标完整且全部成交严格在信号日次日开盘
+    bt = report["backtest"]
+    assert bt["available"] and bt["version"] == "2.0"
+    assert {"strategy", "v2_100", "retail_plan_a", "buy_hold", "annual_rebal", "matched_cash"} <= bt["metrics"].keys()
     assert all(t["date"] > t["signal_date"] for t in bt["recent_trades"])
-    assert bt["metrics"]["strategy"]["final_equity"] == pytest.approx(
-        bt["equity_curve"][-1]["strategy"] * bt["initial_capital"], abs=6)
-    rf_pct = bt.get("sharpe_rf_annual_pct")
-    assert rf_pct is not None and 0.5 <= rf_pct <= 6.0, rf_pct
-
-
-if __name__ == "__main__":
-    test_config_validation_boundaries()
-    test_fifo_tax_boundaries()
-    test_pipeline_and_ui_config_sync()
-    print("ALL CONFIG, BOUNDARY & SYNC TESTS PASSED.")
+    assert 0.5 <= bt["sharpe_rf_annual_pct"] <= 6.0

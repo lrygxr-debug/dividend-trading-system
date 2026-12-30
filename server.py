@@ -1,6 +1,6 @@
 """
-红利股交易系统 — 本地 FastAPI 后端服务
-供用户在本地电脑通过 `uvicorn server:app --reload --port 8000` 启动并实时刷新数据。
+红利防御仓 V2.0 — 本地 FastAPI 后端服务
+启动：uvicorn server:app --host 127.0.0.1 --port 8000
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from config.stock_pool import STRATEGY_CONFIG
 from engine.tax_and_position import compute_fifo_tax_impact, simulate_dividend_freedom
 from pipeline import OUTPUT_DIR, run_full_pipeline
 
-app = FastAPI(title="红利股交易系统 API", version="1.2.0")
+app = FastAPI(title="红利防御仓 V2.0 API", version="2.0.0")
 
 
 def _load_or_run_report() -> dict:
@@ -34,7 +34,7 @@ def _load_or_run_report() -> dict:
 
 @app.get("/api/health")
 def health() -> JSONResponse:
-    return JSONResponse(content={"status": "ok", "live_refresh": True})
+    return JSONResponse(content={"status": "ok", "version": "2.0", "live_refresh": True})
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -45,7 +45,7 @@ def index() -> HTMLResponse:
             content=html_path.read_text(encoding="utf-8"),
             headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
         )
-    return HTMLResponse(content="<h1>红利股交易系统 API 运行中</h1><p>访问 /api/report 获取全池实时信号。</p>")
+    return HTMLResponse(content="<h1>红利防御仓 V2.0 API 运行中</h1><p>访问 /api/report 获取最新体检数据。</p>")
 
 
 @app.get("/api/report")
@@ -55,8 +55,7 @@ def get_report() -> JSONResponse:
 
 @app.get("/api/viewpoint")
 def get_viewpoint() -> JSONResponse:
-    report = _load_or_run_report()
-    return JSONResponse(content=report.get("daily_viewpoint", {}))
+    return JSONResponse(content=_load_or_run_report().get("daily_viewpoint", {}))
 
 
 @app.post("/api/refresh")
@@ -72,7 +71,7 @@ def get_stock(code: str) -> JSONResponse:
     for item in report.get("assets", []):
         if item["asset"]["code"] == code:
             return JSONResponse(content=item)
-    raise HTTPException(status_code=404, detail=f"标的 {code} 不在红利选股池中")
+    raise HTTPException(status_code=404, detail=f"标的 {code} 不在红利防御池中")
 
 
 @app.get("/api/simulate-freedom")
@@ -80,27 +79,31 @@ def api_simulate_freedom(
     initial_capital: float = Query(STRATEGY_CONFIG["default_portfolio_capital_rmb"], gt=0),
     annual_contribution: float = Query(STRATEGY_CONFIG["default_annual_contribution_rmb"], ge=0),
     target_annual_expense: float = Query(STRATEGY_CONFIG["default_annual_expense_rmb"], gt=0),
-    dividend_yield_pct: float = Query(4.8, gt=0, le=20),
-    dividend_growth_pct: float = Query(3.0, ge=-5, le=15),
-    swing_alpha_pct: float = Query(2.0, ge=0, le=15),
+    dividend_yield_pct: float = Query(STRATEGY_CONFIG["default_sim_yield_pct"], gt=0, le=15),
+    dividend_growth_pct: float = Query(STRATEGY_CONFIG["default_sim_div_growth_pct"], ge=-5, le=10),
+    annual_volatility_pct: float = Query(STRATEGY_CONFIG["default_sim_volatility_pct"], ge=0, le=40),
+    inflation_pct: float = Query(STRATEGY_CONFIG["default_sim_inflation_pct"], ge=0, le=10),
 ) -> JSONResponse:
-    res = simulate_dividend_freedom(
-        initial_capital=initial_capital,
-        annual_contribution=annual_contribution,
-        target_annual_expense=target_annual_expense,
-        dividend_yield_pct=dividend_yield_pct,
-        dividend_growth_pct=dividend_growth_pct,
-        swing_alpha_pct=swing_alpha_pct,
+    return JSONResponse(
+        content=simulate_dividend_freedom(
+            initial_capital=initial_capital,
+            annual_contribution=annual_contribution,
+            target_annual_expense=target_annual_expense,
+            dividend_yield_pct=dividend_yield_pct,
+            dividend_growth_pct=dividend_growth_pct,
+            annual_volatility_pct=annual_volatility_pct,
+            inflation_pct=inflation_pct,
+        )
     )
-    return JSONResponse(content=res)
 
 
 @app.get("/api/fifo-tax")
 def api_fifo_tax(
-    pretax_yield: float = Query(4.8, gt=0, le=20),
+    pretax_yield: float = Query(4.2, gt=0, le=20),
     holding_days: int = Query(400, ge=1, le=5000),
-    annual_turnover: float = Query(0.3, ge=0, le=10),
+    annual_turnover: float = Query(0.15, ge=0, le=5),
     is_etf: bool = Query(False),
+    crossed_ex_div: bool = Query(True),
 ) -> JSONResponse:
     return JSONResponse(
         content=compute_fifo_tax_impact(
@@ -108,5 +111,6 @@ def api_fifo_tax(
             holding_days=holding_days,
             annual_turnover=annual_turnover,
             is_etf=is_etf,
+            crossed_ex_div=crossed_ex_div,
         )
     )

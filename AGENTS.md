@@ -10,8 +10,8 @@
 
 ## 代码与数据边界
 
-- 股票池与策略参数集中在 `config/stock_pool.py`。修改前检查参数来源注释及 validate_strategy_config。保留用户确认过的策略，除非本次任务要求改动。参数变更记录原值、新值、理由及验证依据。
-- 数据流为 fetcher → pipeline 与 engine → report → pack_report_for_ui → dashboard_template.html。涉及评分、税费、ADX 或收益率时检查实盘分析、回测和前端的一致性，明确小数与百分点、前复权与不复权的区别。
+- 股票池与 V2.0 策略参数集中在 `config/stock_pool.py`；核心定权与 TrapGuard 逻辑统一在 `engine/policy.py`（实盘、配置与回测 100% 同源）。修改前检查 `validate_strategy_config`。参数变更记录原值、新值、理由及验证依据。
+- 数据流为 fetcher(含 returns 正值等比复权) → pipeline 与 engine(fundamental/review/policy/backtest) → report → pack_report_for_ui → dashboard_template.html（零外部 CDN）。涉及股息、税费、波动率或收益率时检查实盘分析、回测和前端的一致性，明确小数与百分点、正值等比复权与不复权的区别。
 - UI 改源模板和构建器。不要手改 docs/index.html。CLI 查询和 API 刷新可能改写跟踪文件。普通验证优先运行隔离测试，避免将行情更新混入代码提交。
 - 保留历史快照和用户持仓相关数据的私密性。不要把密钥、本机个人路径、虚拟环境或临时缓存提交到 Git。推送、部署及触发云端刷新按用户授权执行。
 

@@ -1,15 +1,21 @@
+"""V2.0 量化正确性单元测试：FIFO 税务账、正值因果复权、去双算分红、平滑封顶、TrapGuard 与行业穿透。"""
+from __future__ import annotations
+
 from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from config.stock_pool import STRATEGY_CONFIG as CFG
+from config.stock_pool import AssetSpec, STOCK_POOL_MAP
 from data.fetcher import MarketDataFetcher
-from engine.backtest import causal_bars, historical_spread, weekly_anchor, _calc_perf_metrics
+from engine.backtest import _calc_perf_metrics
+from engine.fundamental import analyze_fundamental_and_spread, compute_historical_dividend_yield_series
 from engine.ledger import TaxLot, distribute, sell_fifo, stamp_rate, tax_rate
+from engine.policy import allocate_constrained_weights, build_causal_trap_exit_series, compute_v2_weight_score
+from engine.returns import causal_bars, multiplicative_qfq_bars
 from engine.review import review_asset
-from engine.simulation import simulate
+from engine.simulation import simulate_v2
 
 
 def test_account_fifo_partial_sale_after_split():
@@ -25,85 +31,178 @@ def test_account_fifo_partial_sale_after_split():
 
 def test_calendar_tax_and_stamp():
     bought = pd.Timestamp("2024-01-01")
-    for d, expected in [("2024-02-01", .2), ("2024-02-02", .1), ("2025-01-01", .1), ("2025-01-02", 0)]:
+    for d, expected in [("2024-02-01", 0.2), ("2024-02-02", 0.1), ("2025-01-01", 0.1), ("2025-01-02", 0.0)]:
         assert tax_rate(bought, pd.Timestamp(d)) == expected
-    assert stamp_rate("2023-08-27", False) == .001
-    assert stamp_rate("2023-08-28", False) == .0005
-    assert stamp_rate("2023-08-28", True) == 0
-    assert sell_fifo([TaxLot(bought, 1, 10)], 1, pd.Timestamp("2024-01-03"), True) == 0
+    assert stamp_rate("2023-08-27", False) == 0.001
+    assert stamp_rate("2023-08-28", False) == 0.0005
+    assert stamp_rate("2023-08-28", True) == 0.0
+    assert sell_fifo([TaxLot(bought, 1, 10)], 1, pd.Timestamp("2024-01-03"), True) == 0.0
 
 
-def bars(n=320):
-    dates = pd.bdate_range("2021-01-04", periods=n).strftime("%Y-%m-%d")
-    return pd.DataFrame(dict(date=dates, open=100., close=100., high=102., low=98., volume=10.))
+def _make_bars(n: int = 320, start: str = "2021-01-04", price: float = 10.0) -> pd.DataFrame:
+    dates = pd.bdate_range(start, periods=n).strftime("%Y-%m-%d")
+    return pd.DataFrame(dict(date=dates, open=price, close=price, high=price * 1.02, low=price * 0.98, volume=1000.0))
 
 
-def test_no_future_dividend_or_friday_leakage():
-    raw = bars()
-    raw.loc[319, "close"] = 500
-    events = pd.DataFrame([dict(ex_date=raw.date[318], dps=10., split_ratio=2.)])
-    raw.loc[318, "close"] = 45.
-    adjusted = causal_bars(raw, events)
-    assert adjusted.close[318] == 100
-    pd.testing.assert_frame_equal(adjusted.iloc[:317], causal_bars(raw.iloc[:317], events))
-    assert weekly_anchor(adjusted).iloc[318] == pytest.approx(100)
-    week = MarketDataFetcher.aggregate_weekly(raw.iloc[:318]).iloc[-1]
-    assert week.date == raw.date[317] and week.volume == 30 and week.close == 100
+def test_positive_causal_and_multiplicative_qfq_no_negative_prices():
+    """高息股多年派息总和超过期初股价时，等比复权与因果序列仍严格为正且零未来函数。"""
+    raw = _make_bars(n=400, price=10.0)
+    # 派息总额 15 元 > 股价 10 元（算术前复权必然变负，等比复权必须严格 > 0）
+    divs = pd.DataFrame([
+        dict(ex_date=raw.date[100], report_date="2020-12-31", dps=5.0, split_ratio=1.0),
+        dict(ex_date=raw.date[200], report_date="2021-12-31", dps=5.0, split_ratio=1.0),
+        dict(ex_date=raw.date[300], report_date="2022-12-31", dps=5.0, split_ratio=1.0),
+    ])
+    cb = causal_bars(raw, divs)
+    mq = multiplicative_qfq_bars(raw, divs)
+    assert (cb["low"] > 0).all() and (mq["low"] > 0).all()
+    assert mq["close"].iloc[-1] == pytest.approx(raw["close"].iloc[-1])
+    # 因果性验证：截断未来价格与未来事件，历史结果逐日一致
+    pd.testing.assert_frame_equal(cb.iloc[:150], causal_bars(raw.iloc[:150], divs))
 
 
-def test_asof_cap_has_no_lookahead():
-    d = pd.DataFrame(dict(date=bars(5).date, div_yield=[3., 3., 3., 15., 60.], cgb_10y=2.))
-    full = historical_spread(d)
-    assert full[3] == pytest.approx(6 * CFG["special_dividend_cap_mult"] - 2)
-    pd.testing.assert_series_equal(full.iloc[:4], historical_spread(d.iloc[:4]))
+def test_interim_dividend_rollout_no_double_counting():
+    """模拟 2024–2026 招商银行/工商银行首次新增中期分红：严禁把 100% 旧年报 + 50% 新中报相加虚增 50%！"""
+    raw = _make_bars(n=800, start="2023-01-03", price=40.0)
+    tr = pd.DataFrame({"date": raw["date"], "yield_10y": 2.0})
+    divs = pd.DataFrame([
+        # 2023 仅年报 2.00
+        dict(ex_date="2024-07-10", report_date="2023-12-31", dps=2.00, split_ratio=1.0, plan_profile="10派20元"),
+        # 2024 仅年报 2.00
+        dict(ex_date="2025-07-10", report_date="2024-12-31", dps=2.00, split_ratio=1.0, plan_profile="10派20元"),
+        # 2025 首次新增中报 1.00（2026-01-15 除息）
+        dict(ex_date="2026-01-15", report_date="2025-06-30", dps=1.00, split_ratio=1.0, plan_profile="10派10元"),
+    ])
+    sp = compute_historical_dividend_yield_series(raw, divs, tr, is_etf=False)
+    after_interim = sp[sp["date"] >= "2026-01-15"].iloc[0]
+    # 必须保持 2.00（5.0% 息率），绝不可变成 3.00（7.5% 幽灵双算！）
+    assert after_interim["ttm_dps"] == pytest.approx(2.00, abs=1e-4)
+    assert after_interim["effective_div_yield"] == pytest.approx(5.00, abs=1e-2)
 
 
-def test_signal_executes_at_following_open_and_marks_open_loss():
-    cfg = dict(CFG["backtest"], reinvest_cash_trigger_ratio=.99)
-    dates = bars(4).date.tolist()
-    a = dict(spec=SimpleNamespace(name="样本", asset_type="stock", swing_threshold_pct=20),
-             raw_close=np.array([100., 100., 90., 90.]), open=np.array([100., 100., 120., 90.]),
-             div_events={}, tradable=np.ones(4, dtype=bool))
-    orders = {2: [("A", True, False, 1, 1)]}
-    def run():
-        return simulate({"A": a}, dates, np.zeros(4), 10000, cfg, orders)
-    nav, _, st, logs, _ = run()
-    assert logs[0]["date"] == dates[2] and logs[0]["signal_date"] == dates[1]
-    assert logs[0]["price"] == 120 and nav[2] < nav[1]
-    assert st["swing_win_rate_pct"] is None and st["open_loss_count"] == 1
-    a["tradable"][2] = False
-    assert not run()[3] and run()[2]["blocked_orders"] == 1
+def test_smooth_special_dividend_cap_and_future_ex_date_isolation():
+    """验证特别分红平滑封顶无悬崖跳变，且未来除息日（如 2027-01-05）不污染当期估值。"""
+    raw = _make_bars(n=1050, start="2022-01-04", price=40.0)
+    tr = pd.DataFrame({"date": raw["date"], "yield_10y": 1.5})
+    divs = pd.DataFrame([
+        dict(ex_date="2022-07-05", report_date="2021-12-31", dps=1.20, split_ratio=1.0, plan_profile="10派12元"),
+        dict(ex_date="2023-07-05", report_date="2022-12-31", dps=1.20, split_ratio=1.0, plan_profile="10派12元"),
+        dict(ex_date="2024-07-05", report_date="2023-12-31", dps=1.20, split_ratio=1.0, plan_profile="10派12元"),
+        dict(ex_date="2025-07-05", report_date="2024-12-31", dps=4.80, split_ratio=1.0, plan_profile="10派48元特别分红"),
+        dict(ex_date="2027-01-05", report_date="2026-06-30", dps=2.00, split_ratio=1.0, plan_profile="未来预告"),
+    ])
+    spec = STOCK_POOL_MAP["600329"]
+    as_of = str(raw["date"].iloc[-1])
+    res = analyze_fundamental_and_spread(spec, raw, raw, divs, {"annual": [], "latest": None}, {"price": 40.0}, tr, as_of_date=as_of)
+    assert res["special_dividend_spike"] is True
+    # 1.20 * 1.35 = 1.62 连续平滑封顶，不会虚高到 4.80
+    assert res["effective_dps"] == pytest.approx(1.62, abs=1e-3)
+    assert len(res["upcoming_dividends"]) == 1 and res["upcoming_dividends"][0]["ex_date"] == "2027-01-05"
+
+    # 稳健成长股（如美的每年 +20% 增长）绝不可误伤为特别分红异动
+    divs_grow = pd.DataFrame([
+        dict(ex_date="2022-07-05", report_date="2021-12-31", dps=1.70, split_ratio=1.0, plan_profile="10派17元"),
+        dict(ex_date="2023-07-05", report_date="2022-12-31", dps=2.50, split_ratio=1.0, plan_profile="10派25元"),
+        dict(ex_date="2024-07-05", report_date="2023-12-31", dps=3.00, split_ratio=1.0, plan_profile="10派30元"),
+        dict(ex_date="2025-07-05", report_date="2024-12-31", dps=3.60, split_ratio=1.0, plan_profile="10派36元"),
+    ])
+    res_g = analyze_fundamental_and_spread(STOCK_POOL_MAP["000333"], raw, raw, divs_grow, {"annual": [], "latest": None}, {"price": 90.0}, tr, as_of_date=as_of)
+    assert res_g["special_dividend_spike"] is False
+    assert res_g["effective_dps"] == pytest.approx(3.60, abs=1e-3)
+
+
+def test_trap_guard_fx_tolerance_and_treasury_lag():
+    """验证：1) T-1 国债滞后不锁池；2) 3% 港币汇率派息波动不误报；3) >20% 削息+破250日年线触发 TRAP_EXIT。"""
+    d = _make_bars(5, start="2025-12-01")
+    mkt_day = str(d["date"].iloc[-1])
+    prev_day = str(d["date"].iloc[-2])  # T-1 国债日
+    ann = [
+        dict(report_date="2024-12-31", net_profit_yi=100.0, fcf_yi=80.0),
+        dict(report_date="2023-12-31", net_profit_yi=100.0, fcf_yi=80.0),
+        dict(report_date="2022-12-31", net_profit_yi=95.0, fcf_yi=75.0),
+    ]
+    # 情况 A：同比仅降 2%（在 5% 容忍带内）+ 国债滞后 1 天 -> 必须保持 ELIGIBLE！
+    div_fx = pd.DataFrame([
+        dict(report_date="2023-12-31", ex_date="2024-07-01", dps=1.00, split_ratio=1.0),
+        dict(report_date="2024-12-31", ex_date="2025-07-01", dps=0.98, split_ratio=1.0),
+    ])
+    rev_ok = review_asset(
+        STOCK_POOL_MAP["600941"], {"special_dividend_spike": False},
+        {"quote_time": mkt_day.replace("-", "") + "150000", "price": 100.0},
+        d, d, d, {"annual": ann, "latest": ann[0]}, div_fx, mkt_day, prev_day, {"below_sma250": False},
+    )
+    assert rev_ok["status"] == "ELIGIBLE"
+
+    # 情况 B：派息大降 30% + 跌破 250 日年线 -> 必须触发 TRAP_EXIT！
+    div_cut = pd.DataFrame([
+        dict(report_date="2023-12-31", ex_date="2024-07-01", dps=1.00, split_ratio=1.0),
+        dict(report_date="2024-12-31", ex_date="2025-07-01", dps=0.70, split_ratio=1.0),
+    ])
+    rev_trap = review_asset(
+        STOCK_POOL_MAP["601006"], {"special_dividend_spike": False},
+        {"quote_time": mkt_day.replace("-", "") + "150000", "price": 5.0},
+        d, d, d, {"annual": ann, "latest": ann[0]}, div_cut, mkt_day, mkt_day, {"below_sma250": True},
+    )
+    assert rev_trap["status"] == "TRAP_EXIT" and rev_trap["review_exit"] is True
+
+
+def test_constrained_weights_and_etf_lookthrough_cap():
+    """验证单股 <= 15% 与叠加 510880 穿透敞口后的单大类行业 <= 35% 约束。"""
+    # 假设 510880 占 60%，已带来金融 60%*28% = 16.8% 穿透暴露；剩余个股预算 25% 全是金融+消费
+    scores = {
+        "601398": compute_v2_weight_score(3.5, 85.0, 0.14),
+        "600036": compute_v2_weight_score(3.5, 85.0, 0.15),
+        "601318": compute_v2_weight_score(3.5, 85.0, 0.16),
+        "000333": compute_v2_weight_score(2.5, 90.0, 0.22),
+    }
+    w = allocate_constrained_weights(
+        scores, STOCK_POOL_MAP, bucket_budget=0.25,
+        existing_sector_exposure={"金融": 0.168, "消费": 0.048},
+    )
+    assert all(val <= 0.15 + 1e-6 for val in w.values())
+    fin_total = 0.168 + sum(w.get(c, 0.0) for c in ("601398", "600036", "601318"))
+    assert fin_total <= 0.35 + 1e-6
+
+
+def test_v2_simulation_causal_next_open_and_trap_exit():
+    """验证 V2.0 回测严格在次日开盘成交且 TrapGuard 触发时清空仓位。"""
+    dates = _make_bars(200).date.tolist()
+    trap = np.zeros(200, dtype=bool)
+    trap[125] = True  # 第 125 日收盘触发 TrapGuard -> 第 126 日（半年度再平衡日）开盘硬退出
+    a = dict(
+        spec=STOCK_POOL_MAP["601006"],
+        raw_close=np.full(200, 10.0),
+        open=np.full(200, 10.0),
+        tradable=np.ones(200, dtype=bool),
+        spread=np.full(200, 3.0),
+        vol60=np.full(200, 0.20),
+        trap_exit=trap,
+        pause_buy=np.zeros(200, dtype=bool),
+        div_events={},
+    )
+    nav, _, st, logs, _ = simulate_v2({"601006": a}, dates, np.zeros(200), 100_000.0, equity_target=0.85, rebal_every=126, slippage=0.0)
+    assert st["trap_exit_count"] == 1
+    assert any(t["side"] == "TrapGuard硬退出" and t["date"] == dates[126] and t["signal_date"] == dates[125] for t in logs)
+    assert len(nav) == 200
 
 
 def test_drawdown_counts_initial_fee():
-    nav = np.repeat(99., 20)
-    m = _calc_perf_metrics(bars(20).date.tolist(), nav, capital=100)
-    assert m["max_drawdown_pct"] == m["total_return_pct"] == -1
+    nav = np.repeat(99.0, 20)
+    m = _calc_perf_metrics(_make_bars(20).date.tolist(), nav, capital=100.0)
+    assert m["max_drawdown_pct"] == m["total_return_pct"] == -1.0
     assert m["underwater_days"] == 20
-
-
-def test_cut_and_decline_require_review_banks_skip_industrial_cashflow():
-    asset = SimpleNamespace(is_financial=True, is_bank=True, asset_type="stock")
-    d = bars(1)
-    d["date"] = "2025-12-01"
-    ann = [dict(report_date=f"{y}-12-31", net_profit_yi=2026-y, fcf_yi=-1) for y in (2024, 2023, 2022)]
-    div = pd.DataFrame([dict(report_date=f"{y}-12-31", ex_date=f"{y+1}-07-01", dps=2026-y,
-                             split_ratio=1) for y in (2023, 2024)])
-    review = review_asset(asset, {}, dict(quote_time="20251201150000", price=50), d, d, d,
-                          dict(annual=ann), div, d.date[0], d.date[0], dict(corr_60d_cyb=.1, corr_120d_cyb=-.1))
-    assert review["review_exit"]
-    assert any("负相关" in f for f in review["flags"])
-    assert not any("现金流" in f for f in review["flags"])
 
 
 def test_reject_incomplete_chunks_and_use_alternate_host(monkeypatch, tmp_path):
     import data.fetcher as fetcher
     monkeypatch.setattr(fetcher, "KLINE_CHUNKS", [("2024-01-01", "2024-01-31")])
     source = MarketDataFetcher(tmp_path)
+
     def response(url, **kwargs):
         if "proxy.finance.qq.com" in url:
             raise RuntimeError("501")
         return {"data": {"sh601398": {"day": [["2024-01-02", 1, 2, 3, 1, 100]]}}}
+
     monkeypatch.setattr(source, "_get_json", response)
     assert len(source.fetch_kline_daily("sh601398", "")) == 1
     with pytest.raises(RuntimeError):

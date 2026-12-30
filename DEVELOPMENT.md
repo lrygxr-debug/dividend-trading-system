@@ -46,12 +46,12 @@ python -m pytest -q
 
 | 要改什么 | 从哪里开始 | 一起检查 |
 |---|---|---|
-| 股票池、权重、阈值 | [config/stock_pool.py](config/stock_pool.py) 的 STOCK_POOL、STRATEGY_CONFIG、validate_strategy_config | 组合权重、资产数断言、看板文案 |
-| 行情、分红、国债、缓存 | [data/fetcher.py](data/fetcher.py) 的 MarketDataFetcher | 来源、单位、日期、复权方式、缺失数据 |
-| 基本面、技术面、跷跷板 | [fundamental](engine/fundamental.py)、[technical](engine/technical.py)、[market_seesaw](engine/market_seesaw.py) | pipeline 汇总、观点解释、回测 |
-| FIFO、税费、仓位与收益 | [tax_and_position](engine/tax_and_position.py)、[backtest](engine/backtest.py) | 持有天数边界、交易摩擦、无风险利率 |
+| 股票池、穿透权重、阈值 | [config/stock_pool.py](config/stock_pool.py) 的 STOCK_POOL、ETF_SECTOR_LOOKTHROUGH、STRATEGY_CONFIG、validate_strategy_config | 组合方案、整手可执行性、看板文案 |
+| 行情、分红、国债、缓存 | [data/fetcher.py](data/fetcher.py) 的 MarketDataFetcher、[returns](engine/returns.py) | 2年分段、510300含息基准、扣非/公告日字段 |
+| 估值、门禁、同源策略 | [fundamental](engine/fundamental.py)、[review](engine/review.py)、[policy](engine/policy.py)、[technical](engine/technical.py) | 去双算DPS、TrapGuard退出阀、实盘与回测一致性 |
+| FIFO、税费、配置与回测 | [tax_and_position](engine/tax_and_position.py)、[ledger](engine/ledger.py)、[simulation](engine/simulation.py)、[backtest](engine/backtest.py) | 整手与5元最低佣金、行业穿透≤35%、蒙特卡洛 |
 | 日报与昨日对比 | [pipeline.py](pipeline.py)、[commentary.py](engine/commentary.py) | as_of_date、快照和两份 Markdown |
-| 界面和数据字段 | [build_dashboard.py](build_dashboard.py) 的 pack_report_for_ui、[模板](dashboard_template.html) | 内嵌 JSON、空值、搜索、详情抽屉、移动端 |
+| 离线界面和数据字段 | [build_dashboard.py](build_dashboard.py) 的 pack_report_for_ui、[模板](dashboard_template.html) | 零外部CDN、内嵌JSON、抽屉、蒙特卡洛 |
 | 命令行与 API | [cli.py](cli.py)、[server.py](server.py) | 参数默认值、接口返回、前端刷新 |
 
 `run_full_pipeline()` 负责串联取数、计算、回测和报告。界面读取打包后的数据。更改字段时沿调用链检查消费者，包括 JS 中的计算和提示文本。
@@ -143,7 +143,7 @@ git status -sb
 ## 6. 自动化
 
 - [离线 CI](.github/workflows/tests.yml) 在 PR、推送 main 或手动触发时安装开发依赖并运行默认测试，不发布看板。
-- [每日刷新](.github/workflows/daily_update.yml) 计划于 UTC 周一至五 07:30 运行，也可手动触发。两者都会抓取数据、提交生成物并部署 docs。推送 main 时，影响看板的源码变化会先测试、刷新再部署，仅变更 docs/index.html 时直接部署。仓库需允许工作流写入，并启用 Actions 发布 Pages。
+- [每日刷新](.github/workflows/daily_update.yml) 计划于 UTC 周一至五 10:30（北京时间 18:30）运行，避开中债 10Y 收益率曲线日终发布窗口，也可手动触发。两者都会抓取数据、提交生成物并部署 docs。推送 main 时，影响看板的源码变化会先测试、刷新再部署，仅变更 docs/index.html 时直接部署。仓库需允许工作流写入，并启用 Actions 发布 Pages。
 - Linux 可选用 [daily_cron.sh](scripts/daily_cron.sh)。在按北京时间运行的 cron 中设置 `30 15 * * 1-5 PATH=/绝对路径/.venv-dev/bin:/usr/bin:/bin bash /绝对路径/scripts/daily_cron.sh`。替换两处路径，日志见 `output/cron.log`。本地脚本不会推送 Git。
 
 ## 7. 策略审查与复现

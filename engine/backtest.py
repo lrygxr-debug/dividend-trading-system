@@ -1,4 +1,15 @@
-"""固定样本历史模拟。非当前页面信号的逐日重放。"""
+"""
+V2.0 实盘同源历史回测编排器（engine/backtest.py）
+
+核心升级：
+  1. 100% 复用 engine/policy.py 与 engine/simulation.py（告别“页面展示一套、回测验证另一套”）。
+  2. 回测覆盖实盘池中 2018 年前已上市的全部 16 只红利权益标的（而非人工挑出的 10 只子集），
+     同时输出 12 万元中小资金方案 A（60% 510880 + 25% 精选股 + 15% 现金，含 100 股整手 + 5 元最低佣金）真实模拟。
+  3. 公平对照：同池买入持有复投、同池年度等权再平衡、同池逐日匹配现金、510880 含息持有、
+     以及 510300 沪深300ETF 真实含息总收益基准（不再用不含息 000300 制造 18pp 视觉错觉）。
+  4. 保留配对循环区块重采样置信区间与逐年收益透明披露。
+"""
+
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
@@ -6,15 +17,15 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-from config.stock_pool import STOCK_POOL_MAP, STRATEGY_CONFIG
+from config.stock_pool import BENCHMARK_TR_ETF, STOCK_POOL, STOCK_POOL_MAP, STRATEGY_CONFIG
 from engine.fundamental import compute_historical_dividend_yield_series
-from engine.simulation import order_signals, simulate
+from engine.policy import build_causal_trap_exit_series
+from engine.returns import causal_bars
+from engine.simulation import simulate_equal_weight_rebal, simulate_passive_bh, simulate_v2
 from engine.technical import compute_indicators
 
 
-def _calc_perf_metrics(dates: List[str], equity: np.ndarray, rf_annual: Optional[float] = None, capital=None) -> Dict[str, Any]:
-    """rf_annual：夏普无风险利率（小数）。[用户确认 2026-12-29] 默认传入回测区间真实中国10Y国债均值；
-    仅当国债数据缺失时回退到 STRATEGY_CONFIG['backtest']['sharpe_rf_fallback_annual']。"""
+def _calc_perf_metrics(dates: List[str], equity: np.ndarray, rf_annual: Optional[float] = None, capital: Optional[float] = None) -> Dict[str, Any]:
     if len(equity) < 20:
         return {}
     bt_cfg = STRATEGY_CONFIG["backtest"]
@@ -24,7 +35,7 @@ def _calc_perf_metrics(dates: List[str], equity: np.ndarray, rf_annual: Optional
     cal_yr = STRATEGY_CONFIG["calendar_days_per_year"]
     eq = np.asarray(equity, dtype=float)
     if capital is not None:
-        eq = np.r_[capital, eq]
+        eq = np.r_[float(capital), eq]
     total_ret = (eq[-1] / eq[0] - 1.0) * 100.0
     n_years = max(0.5, (pd.to_datetime(dates[-1]) - pd.to_datetime(dates[0])).days / cal_yr)
     cagr = ((eq[-1] / eq[0]) ** (1.0 / n_years) - 1.0) * 100.0
@@ -41,7 +52,7 @@ def _calc_perf_metrics(dates: List[str], equity: np.ndarray, rf_annual: Optional
     calmar = float(cagr / abs(max_dd)) if abs(max_dd) > 0.01 else 0.0
 
     return {
-        "worst_day_pct": round(float(daily_ret.min()) * 100, 2),
+        "worst_day_pct": round(float(daily_ret.min()) * 100.0, 2),
         "underwater_days": int(np.diff(np.r_[np.flatnonzero(dd == 0), len(dd)]).max() - 1),
         "total_return_pct": round(total_ret, 2),
         "cagr_pct": round(cagr, 2),
@@ -53,109 +64,45 @@ def _calc_perf_metrics(dates: List[str], equity: np.ndarray, rf_annual: Optional
     }
 
 
-def causal_bars(raw, dividends):
-    """仅用当日及以前事件构造含息指数，除息日收盘将股息折入下一日份额。"""
-    bars = raw.sort_values("date").reset_index(drop=True).copy()
-    if bars.empty or dividends is None or dividends.empty:
-        return bars
-    events = dividends.sort_values("ex_date")
-    dates = bars.date.to_numpy()
-    cash = np.zeros(len(bars))
-    split = np.ones(len(bars))
-    for event in events.itertuples():
-        ex = str(event.ex_date)[:10]
-        if not dates[0] < ex <= dates[-1]:
-            continue
-        idx = np.searchsorted(dates, ex)
-        if pd.notna(event.dps):
-            cash[idx] += event.dps * split[idx]
-        if pd.notna(event.split_ratio) and event.split_ratio > 0:
-            split[idx] *= event.split_ratio
-    units = np.cumprod(split + cash / bars.close.to_numpy())
-    prior = np.r_[1.0, units[:-1]]
-    for col in ("open", "close", "high", "low"):
-        bars[col] = prior * (bars[col] * split + cash)
-    return bars
+def _prepare_single_asset(code: str, spec: Any, raw: pd.DataFrame, div: Optional[pd.DataFrame], treasury_df: pd.DataFrame, dates: List[str], cal_dt: pd.DataFrame) -> Optional[Dict[str, Any]]:
+    if raw is None or raw.empty or str(raw["date"].iloc[0])[:10] > dates[0]:
+        return None
+    is_etf = spec.asset_type != "stock"
+    cb = causal_bars(raw, div)
+    ind = compute_indicators(cb)
+    sp = compute_historical_dividend_yield_series(raw, div, treasury_df, is_etf=is_etf)
 
+    merged_ind = pd.merge(cal_dt[["date"]], ind[["date", "close", "sma250", "vol_60d"]], on="date", how="left").ffill()
+    bars = raw.drop_duplicates("date", keep="last").set_index("date").reindex(dates)
+    tradable = (bars["open"].gt(0) & bars["close"].gt(0) & bars["volume"].gt(0)).to_numpy()
+    if not tradable[0]:
+        return None
 
-def weekly_anchor(bars):
-    week = pd.to_datetime(bars.date).dt.to_period("W-FRI")
-    closes = bars.groupby(week).close.last()
-    # 周内用当日收盘替代本周未完结周线，禁止取本周未来收盘。
-    n = STRATEGY_CONFIG["weekly_ma_buy_anchor"]
-    previous = closes.shift().rolling(n-1).sum()
-    return (week.map(previous) + bars.close) / n
+    spread_arr = sp.drop_duplicates("date", keep="last").set_index("date")["effective_spread"].reindex(dates).ffill().to_numpy()
+    trap_mask, pause_mask = build_causal_trap_exit_series(div, merged_ind, dates, is_etf=is_etf)
 
-
-def historical_spread(sp):
-    dy = sp.set_index(pd.to_datetime(sp.date)).div_yield
-    mean = dy.where(dy > STRATEGY_CONFIG["min_valid_div_yield_pct"]).rolling("3652D").mean()
-    spike = dy > mean * STRATEGY_CONFIG["special_dividend_spike_mult"]
-    adjusted = dy.mask(spike, np.minimum(dy, mean * STRATEGY_CONFIG["special_dividend_cap_mult"]))
-    return adjusted.to_numpy() - sp.cgb_10y
-
-
-def compute_signal_hit_rate_stats(
-    code: str,
-    qfq_df: pd.DataFrame,
-    raw_df: pd.DataFrame,
-    div_df: pd.DataFrame,
-    treasury_df: pd.DataFrame,
-    weekly_df: Optional[pd.DataFrame] = None,
-) -> Dict[str, Any]:
-    """
-    统计单只标的过去10年历史中，触发「120日线或60周线以下 + 近期RSI(6)<20超卖 + MACD金叉/绿柱转升」买点后的
-    次日开盘至第60/120个交易日的含息指数涨幅。事件可重叠，非组合胜率。
-    """
-    if raw_df is None or len(raw_df) < 260:
-        return {"signal_count": 0, "win_rate_60d": None, "avg_ret_60d": None, "win_rate_120d": None, "avg_ret_120d": None}
-
-    bt_cfg = STRATEGY_CONFIG["backtest"]
-    ind = compute_indicators(causal_bars(raw_df, div_df))
-    spread_df = compute_historical_dividend_yield_series(raw_df, div_df, treasury_df)
-    spread_df["spread"] = historical_spread(spread_df)
-    m = pd.merge(ind, spread_df[["date", "spread"]], on="date", how="left")
-    m["wma60"] = weekly_anchor(m)
-
-    rsi6_min12 = m["rsi6"].rolling(bt_cfg["rsi_lookback_days"]).min()
-    macd_turn = m["macd_golden_cross"] | (
-        (m["macd_hist"] > m["macd_hist"].shift(1))
-        & (m["macd_hist"].shift(1) <= m["macd_hist"].shift(2))
-        & (m["macd_dif"] < 0)
-    )
-    below_anchor = (m["close"] < m["sma120"]) | (m["close"] < m["wma60"])
-    cond = below_anchor & (rsi6_min12 < STRATEGY_CONFIG["rsi_oversold"]) & macd_turn & (m["spread"] >= STRATEGY_CONFIG["spread_min_pass"])
-
-    idxs = np.where(cond.values)[0]
-    # 去重：相邻冷却期内的重复信号只计一次首次触发
-    dedup_days = bt_cfg["hit_rate_dedup_days"]
-    filtered: List[int] = []
-    for ix in idxs:
-        if ix < 130 or ix >= len(m) - 61:
-            continue
-        if not filtered or (ix - filtered[-1]) >= dedup_days:
-            filtered.append(int(ix))
-
-    if not filtered:
-        return {"signal_count": 0, "win_rate_60d": None, "avg_ret_60d": None, "win_rate_120d": None, "avg_ret_120d": None}
-
-    closes = m["close"].values
-    opens = m["open"].values
-    r60, r120 = [], []
-    for ix in filtered:
-        if not np.isfinite(opens[ix + 1]) or opens[ix + 1] <= 0:
-            continue
-        r60.append((closes[ix + 60] / opens[ix + 1] - 1.0) * 100.0)
-        if ix + 120 < len(closes):
-            r120.append((closes[ix + 120] / opens[ix + 1] - 1.0) * 100.0)
+    div_events: Dict[str, Tuple[float, float]] = {}
+    if div is not None and not div.empty:
+        for _, r in div.iterrows():
+            ed = str(r["ex_date"])[:10]
+            dps = float(r["dps"] or 0.0)
+            sr = float(r["split_ratio"] or 1.0)
+            if ed in div_events:
+                od, osr = div_events[ed]
+                div_events[ed] = (od + dps, osr * sr)
+            else:
+                div_events[ed] = (dps, sr)
 
     return {
-        "signal_count": len(r60),
-        "signal_count_120d": len(r120),
-        "win_rate_60d": round(float(np.mean([x > 0 for x in r60]) * 100.0), 1) if r60 else None,
-        "avg_ret_60d": round(float(np.mean(r60)), 2) if r60 else None,
-        "win_rate_120d": round(float(np.mean([x > 0 for x in r120]) * 100.0), 1) if r120 else None,
-        "avg_ret_120d": round(float(np.mean(r120)), 2) if r120 else None,
+        "spec": spec,
+        "raw_close": bars["close"].where(bars["close"] > 0).ffill().to_numpy(dtype=float),
+        "open": bars["open"].to_numpy(dtype=float),
+        "tradable": tradable,
+        "spread": spread_arr,
+        "vol60": merged_ind["vol_60d"].to_numpy(dtype=float),
+        "trap_exit": trap_mask,
+        "pause_buy": pause_mask,
+        "div_events": div_events,
     }
 
 
@@ -167,198 +114,165 @@ def run_portfolio_backtest(
     selected_codes: Optional[List[str]] = None,
     start_date: str = STRATEGY_CONFIG["backtest"]["default_start_date"],
     initial_capital: float = STRATEGY_CONFIG["backtest"]["initial_capital_rmb"],
-    klines_week: Optional[Dict[str, pd.DataFrame]] = None,
     sensitivity: bool = False,
 ) -> Dict[str, Any]:
-    """默认固定十标的，未按历史时点重建成分股。"""
+    """执行 V2.0 同源策略历史回测（默认覆盖当前实盘池 2018 前已上市全部权益标的）。"""
     bt_cfg = STRATEGY_CONFIG["backtest"]
     td_yr = STRATEGY_CONFIG["trading_days_per_year"]
-    if selected_codes is None:
-        selected_codes = [
-            "510880",  # 红利ETF
-            "601398",  # 工商银行（央企大行·银行跷跷板核心）
-            "600036",  # 招商银行（央企零售银行跷跷板）
-            "600900",  # 长江电力（央企水电永续现金流）
-            "601088",  # 中国神华（央企高股息煤炭）
-            "601857",  # 中国石油（央企能源）
-            "600028",  # 中国石化（央企能源·10年高均息）
-            "601318",  # 中国平安（国资大金融保险）
-            "601006",  # 大秦铁路（央企高息交运）
-            "000333",  # 美的集团（唯一特例保留民企巨头）
-        ]
+    slip = bt_cfg["default_slippage"]
 
-    # 以沪深300交易日历为主轴（start_date 至今）
-    if len(selected_codes) != len(set(selected_codes)) or initial_capital <= 0:
-        raise ValueError("重复的标的或非正本金")
     hs300 = klines_qfq.get("000300")
     if hs300 is None or hs300.empty:
-        return {"available": False, "error": "缺少沪深300基准数据"}
+        return {"available": False, "error": "缺少沪深300交易日历"}
 
     cal_df = hs300[hs300["date"] >= start_date][["date", "close"]].reset_index(drop=True)
-    dates = cal_df["date"].tolist()
+    dates = cal_df["date"].astype(str).str[:10].tolist()
     if len(dates) < 250:
-        return {"available": False, "error": "回测区间数据不足"}
+        return {"available": False, "error": "回测区间交易日不足"}
 
-    # 准备国债10Y日频映射（闲置现金按 10Y国债 × cash_park_cgb_ratio 估算货币/政金债ETF日息）
+    cal_dt = pd.DataFrame({"date": dates, "date_dt": pd.to_datetime(dates)})
     tdf = treasury_df[["date", "yield_10y"]].copy()
     tdf["date_dt"] = pd.to_datetime(tdf["date"])
-    cal_dt = pd.DataFrame({"date": dates, "date_dt": pd.to_datetime(dates)})
     cgb_aligned = pd.merge_asof(cal_dt, tdf[["date_dt", "yield_10y"]], on="date_dt", direction="backward")
-    rf_fallback_pct = STRATEGY_CONFIG["backtest"]["sharpe_rf_fallback_annual"] * 100.0  # 仅在国债序列完全缺失时生效
-    cgb_arr = cgb_aligned["yield_10y"].fillna(rf_fallback_pct).values
-    # [用户确认 2026-12-29] 夏普无风险利率 = 回测区间真实中国10Y国债收益率均值（替代固定 2.0%）
+    rf_fallback_pct = bt_cfg["sharpe_rf_fallback_annual"] * 100.0
+    cgb_arr = cgb_aligned["yield_10y"].fillna(rf_fallback_pct).to_numpy(dtype=float)
     observed_rf = cgb_aligned["yield_10y"].dropna()
-    sharpe_rf_annual = (observed_rf.mean() if len(observed_rf) else rf_fallback_pct) / 100.0
+    sharpe_rf_annual = (float(observed_rf.mean()) if len(observed_rf) else rf_fallback_pct) / 100.0
+    rates = np.maximum(bt_cfg["cash_park_floor_annual"], cgb_arr * bt_cfg["cash_park_cgb_ratio"] / 100.0) / float(td_yr)
 
-    # 研究信号用当日可得含息序列。保留旧接口参数以兼容外部调用。
+    # 默认自动纳入实盘池中 start_date 前已上市的全部红利权益标的（避免人为挑出 10 只子集）
+    if selected_codes is None:
+        candidate_codes = [a.code for a in STOCK_POOL if a.asset_type != "cash_bond_etf"]
+    else:
+        if len(selected_codes) != len(set(selected_codes)) or initial_capital <= 0:
+            raise ValueError("重复标的或非正初始本金")
+        candidate_codes = list(selected_codes)
+
     asset_data: Dict[str, Dict[str, Any]] = {}
-    valid_codes: List[str] = []
+    excluded_late_ipo: List[str] = []
+    for code in candidate_codes:
+        item = _prepare_single_asset(code, STOCK_POOL_MAP[code], klines_raw.get(code), dividends.get(code), treasury_df, dates, cal_dt)
+        if item is None:
+            excluded_late_ipo.append(code)
+        else:
+            asset_data[code] = item
 
-    rsi_lb = bt_cfg["rsi_lookback_days"]
+    valid_codes = list(asset_data.keys())
+    if len(valid_codes) < 3:
+        return {"available": False, "error": f"期初可交易标的过少: {valid_codes}"}
 
-    for code in selected_codes:
-        qfq = klines_qfq.get(code)
-        raw = klines_raw.get(code)
-        div = dividends.get(code)
-        if qfq is None or raw is None or qfq.empty or raw.empty:
-            continue
-        if raw["date"].iloc[0] > dates[0]:
-            continue
+    # 1. 核心 V2.0 策略（85% 权益 + 15% 现金泊车，半年度宽带再平衡 + TrapGuard，10bp 滑点）
+    v2_85_eq, v2_cash_w, v2_stats, v2_trades, annual_div = simulate_v2(
+        asset_data, dates, rates, initial_capital,
+        equity_target=bt_cfg["equity_target_ratio"], use_trap_guard=True, slippage=slip,
+    )
+    # 2. V2.0 全权益版（100% 权益 + TrapGuard）
+    v2_100_eq, _, v2_100_stats, _, _ = simulate_v2(
+        asset_data, dates, rates, initial_capital,
+        equity_target=1.0, use_trap_guard=True, slippage=slip,
+    )
+    # 3. 12万元中小资金方案 A 真实整手模拟（60% 510880 + 25% 精选股 + 15% 现金，含100股整手+5元最低佣金+涨跌停）
+    retail_cap = bt_cfg["retail_capital_rmb"]
+    retail_eq, _, retail_stats, _, _ = simulate_v2(
+        asset_data, dates, rates, retail_cap,
+        equity_target=bt_cfg["equity_target_ratio"],
+        etf_fixed_weight=0.60 if "510880" in asset_data else None,
+        use_trap_guard=True, slippage=slip,
+        board_lot=STRATEGY_CONFIG["board_lot_shares"],
+        min_comm=STRATEGY_CONFIG["min_commission_rmb"],
+        limit_check=True, div_delay_days=1,
+    )
+    # 4. 公平对照：同池买入持有、年度等权再平衡、逐日匹配现金、510880、含息沪深300ETF(510300)
+    bh_eq = simulate_passive_bh(asset_data, dates, rates, initial_capital, slippage=slip)
+    ann_reb_eq = simulate_equal_weight_rebal(asset_data, dates, rates, initial_capital, rebal_every=252, equity_target=1.0, slippage=slip)
 
-        ind = compute_indicators(causal_bars(raw, div))
-        ind["wma60"] = weekly_anchor(ind)
-        sp = compute_historical_dividend_yield_series(raw, div, treasury_df)
-        ind["rsi6_min12"] = ind["rsi6"].rolling(rsi_lb).min()
-        ind["rsi6_max12"] = ind["rsi6"].rolling(rsi_lb).max()
+    bh_rets = np.diff(np.r_[initial_capital, bh_eq]) / np.r_[initial_capital, bh_eq[:-1]]
+    w_prev = np.r_[1.0 - bt_cfg["equity_target_ratio"], v2_cash_w[:-1]]
+    matched_cash_eq = initial_capital * np.cumprod(1.0 + (1.0 - w_prev) * bh_rets + w_prev * np.r_[0.0, rates[:-1]])
 
-        merged = pd.merge(
-            cal_dt[["date", "date_dt"]],
-            ind[["date", "wma60", "close", "sma120", "sma250", "ema5", "ema20", "rsi6", "rsi6_min12", "rsi6_max12", "macd_dif", "macd_dea", "macd_hist", "macd_golden_cross", "macd_death_cross", "adx14", "plus_di", "minus_di", "bb_pct_b"]],
-            on="date",
-            how="left",
-        ).ffill()
+    etf_eq = simulate_passive_bh({"510880": asset_data["510880"]}, dates, rates, initial_capital, slippage=slip) if "510880" in asset_data else None
+    hs300_price_eq = initial_capital * cal_df["close"].to_numpy(dtype=float) / float(cal_df["close"].iloc[0])
 
-        bars = raw.set_index("date").reindex(dates)
-        tradable = (bars.open.gt(0) & bars.close.gt(0) & bars.volume.gt(0)).to_numpy()
-        if not tradable[0]:
-            continue
-        # 当时可见的滚动分红均值。历史不足十年时仅使用已有数据。
-        sp["effective"] = historical_spread(sp)
-        spread = sp.set_index("date").effective.reindex(dates).to_numpy()
+    hs300_tr_eq = None
+    if "510300" in klines_raw and not klines_raw["510300"].empty:
+        b300 = _prepare_single_asset("510300", BENCHMARK_TR_ETF, klines_raw["510300"], dividends.get("510300"), treasury_df, dates, cal_dt)
+        if b300 is not None:
+            hs300_tr_eq = simulate_passive_bh({"510300": b300}, dates, rates, initial_capital, slippage=slip)
 
-        # 除息事件映射 date -> (dps, split_ratio)
-        div_events: Dict[str, Tuple[float, float]] = {}
-        if div is not None and not div.empty:
-            for _, r in div.iterrows():
-                ed = str(r["ex_date"])[:10]
-                dps = float(r["dps"] or 0.0)
-                sr = float(r["split_ratio"] or 1.0)
-                if ed in div_events:
-                    old_d, old_s = div_events[ed]
-                    div_events[ed] = (old_d + dps, old_s * sr)
-                else:
-                    div_events[ed] = (dps, sr)
-
-        asset_data[code] = {
-            "spec": STOCK_POOL_MAP[code],
-            "ind": merged,
-            "raw_close": bars.close.where(bars.close > 0).ffill().to_numpy(),
-            "tradable": tradable,
-            "open": bars.open.to_numpy(),
-            "spread": spread,
-            "div_events": div_events,
-        }
-        valid_codes.append(code)
-
-    if not valid_codes or set(valid_codes) != set(selected_codes):
-        missing = sorted(set(selected_codes) - set(valid_codes))
-        return {"available": False, "error": f"缺少期初行情或无法开盘建仓 {missing}"}
-
-    rates = np.maximum(bt_cfg["cash_park_floor_annual"],
-                       cgb_arr * bt_cfg["cash_park_cgb_ratio"] / 100) / td_yr
-    decisions = order_signals(asset_data, dates, bt_cfg)
-
-    def run(mode, data=asset_data, cfg=bt_cfg, slip=0.0, interest=rates):
-        orders = decisions if cfg is bt_cfg else order_signals(data, dates, cfg)
-        return simulate(data, dates, interest, initial_capital, cfg, orders, mode=mode, slippage=slip)
-
-    strat_eq, weights, stats, trade_log, annual_dividends = run("strategy")
-    bh_eq = run("passive")[0]
-    core_eq = run("core")[0]
-    etf_eq = run("passive", {"510880": asset_data["510880"]})[0] if "510880" in asset_data else None
-    hs300_eq = initial_capital * cal_df.close.to_numpy() / cal_df.close.iloc[0]
-    # 用前日收盘现金占比混合持有组合及现金收益，纯归因用，不计匹配调仓摩擦。
-    def matched(w):
-        returns = np.diff(np.r_[initial_capital, bh_eq]) / np.r_[initial_capital, bh_eq[:-1]]
-        return initial_capital * np.cumprod(1 + (1 - w) * returns + w * np.r_[0, rates[:-1]])
-
-    exposure_eq = matched(np.r_[1 - bt_cfg["initial_core_ratio"], weights[:-1]])
-    static_eq = matched(weights.mean())
-
-    def metrics(eq):
-        return _calc_perf_metrics(dates, eq, sharpe_rf_annual, initial_capital)
-
-    curves = dict(strategy=strat_eq, buy_hold=bh_eq, core_only=core_eq,
-                  static_cash=static_eq, matched_cash=exposure_eq, hs300=hs300_eq)
+    curves: Dict[str, Tuple[np.ndarray, float]] = {
+        "strategy": (v2_85_eq, initial_capital),
+        "v2_100": (v2_100_eq, initial_capital),
+        "retail_plan_a": (retail_eq, retail_cap),
+        "buy_hold": (bh_eq, initial_capital),
+        "annual_rebal": (ann_reb_eq, initial_capital),
+        "matched_cash": (matched_cash_eq, initial_capital),
+        "hs300_price": (hs300_price_eq, initial_capital),
+    }
     if etf_eq is not None:
-        curves["dividend_etf"] = etf_eq
-    results = {key: metrics(eq) for key, eq in curves.items()}
-    stress = {}
-    if sensitivity:
-        # 配对循环区块重采样，保持同日收益与区块内序列相关性。仅作样本不确定性诊断。
-        rng = np.random.default_rng(20261229)
-        logs = np.diff(np.log(np.vstack([np.r_[initial_capital, eq]
-                                         for eq in (strat_eq, bh_eq, exposure_eq)])), axis=1)
-        n = len(dates)
-        years = (pd.Timestamp(dates[-1]) - pd.Timestamp(dates[0])).days / STRATEGY_CONFIG["calendar_days_per_year"]
-        for block in (20, 60):
-            samples = []
-            for _ in range(1000):
-                starts = rng.integers(n, size=(n + block - 1) // block)
-                idx = (starts[:, None] + np.arange(block)).ravel()[:n] % n
-                growth = np.exp(logs[:, idx].sum(axis=1) / years)
-                samples.append((growth[0] - growth[1:]) * 100)
-            stress[f"block_{block}_excess_pp"] = np.round(
-                np.percentile(samples, [2.5, 50, 97.5], axis=0), 3).tolist()
-        for key, values in {"initial_core_ratio": (0.65, 0.85), "entry_spread_min": (1.7, 2.7),
-                            "rebalance_interval_days": (4, 6)}.items():
-            for value in values:
-                stress[f"{key}={value}"] = metrics(run("strategy", cfg={**bt_cfg, key: value})[0])
-        for key, values in {"adx": (20, 30), "rsi": (15, 25)}.items():
-            for value in values:
-                orders = order_signals(asset_data, dates, bt_cfg, **{key: value})
-                stress[f"{key}={value}"] = metrics(simulate(
-                    asset_data, dates, rates, initial_capital, bt_cfg, orders)[0])
-        stress["zero_cash_interest"] = metrics(run("strategy", interest=np.zeros_like(rates))[0])
-        for mode in ("strategy", "passive"):
-            stress[mode + "_10bp"] = metrics(run(mode, slip=0.001)[0])
+        curves["dividend_etf"] = (etf_eq, initial_capital)
+    if hs300_tr_eq is not None:
+        curves["hs300_tr"] = (hs300_tr_eq, initial_capital)
+
+    metrics = {k: _calc_perf_metrics(dates, eq, sharpe_rf_annual, cap0) for k, (eq, cap0) in curves.items()}
+
+    # 配对循环区块重采样诊断（V2.0 85% vs 逐日匹配现金 & 买入持有）
+    bootstrap: Dict[str, Any] = {}
+    rng = np.random.default_rng(20261230)
+    logs = np.diff(np.log(np.vstack([np.r_[initial_capital, eq] for eq in (v2_85_eq, matched_cash_eq, bh_eq)])), axis=1)
+    n_d = len(dates)
+    n_yrs = max(0.5, (pd.Timestamp(dates[-1]) - pd.Timestamp(dates[0])).days / STRATEGY_CONFIG["calendar_days_per_year"])
+    for blk in (20, 60):
+        samples = []
+        for _ in range(1000):
+            starts = rng.integers(n_d, size=(n_d + blk - 1) // blk)
+            idx = (starts[:, None] + np.arange(blk)).ravel()[:n_d] % n_d
+            growth = np.exp(logs[:, idx].sum(axis=1) / n_yrs)
+            samples.append((growth[0] - growth[1:]) * 100.0)
+        bootstrap[f"block_{blk}_excess_pp"] = np.round(np.percentile(samples, [2.5, 50, 97.5], axis=0), 3).tolist()
+
+    # 逐年收益对比
     yearly = []
-    for year in sorted(set(d[:4] for d in dates)):
-        indexes = [i for i, d in enumerate(dates) if d.startswith(year)]
-        first, last = indexes[0], indexes[-1]
-        yearly.append({"year": year, **{
-            key: round(100 * (eq[last] / (eq[first-1] if first else initial_capital) - 1), 2)
-            for key, eq in curves.items()}})
-    curve = [{"date": dates[i], **{key: round(float(eq[i] / initial_capital), 5)
-                                   for key, eq in curves.items()}}
-             for i in sorted(set(range(0, len(dates), 5)) | {len(dates)-1})]
-    annual_div_list = [
-        {"year": yr, "net_dividend_rmb": round(val, 0)}
-        for yr, val in sorted(annual_dividends.items())
-    ]
+    for yr in sorted(set(d[:4] for d in dates)):
+        idxs = [i for i, d in enumerate(dates) if d.startswith(yr)]
+        i0, i1 = idxs[0], idxs[-1]
+        row: Dict[str, Any] = {"year": yr}
+        for k, (eq, cap0) in curves.items():
+            base = eq[i0 - 1] if i0 > 0 else cap0
+            row[k] = round(100.0 * (eq[i1] / base - 1.0), 2)
+        yearly.append(row)
+
+    # 净值曲线（每周采样 + 首尾点）
+    sample_idx = sorted(set(range(0, len(dates), 5)) | {len(dates) - 1})
+    equity_curve = []
+    for i in sample_idx:
+        pt: Dict[str, Any] = {"date": dates[i]}
+        for k, (eq, cap0) in curves.items():
+            pt[k] = round(float(eq[i] / cap0), 5)
+        equity_curve.append(pt)
+
+    annual_div_list = [{"year": yr, "net_dividend_rmb": round(val, 0)} for yr, val in sorted(annual_div.items())]
 
     return {
         "available": True,
+        "version": "2.0",
         "period": f"{dates[0]} ~ {dates[-1]}",
         "initial_capital": initial_capital,
-        "universe": [{"code": c, "name": STOCK_POOL_MAP[c].name, "sector": STOCK_POOL_MAP[c].sector} for c in valid_codes],
-        "sharpe_rf_annual_pct": round(sharpe_rf_annual * 100.0, 2) if sharpe_rf_annual is not None else None,
-        "metrics": results,
-        "sensitivity": stress,
+        "retail_capital": retail_cap,
+        "universe": [{"code": c, "name": STOCK_POOL_MAP[c].name, "broad_sector": STOCK_POOL_MAP[c].broad_sector} for c in valid_codes],
+        "excluded_late_ipo": [{"code": c, "name": STOCK_POOL_MAP[c].name} for c in excluded_late_ipo],
+        "sharpe_rf_annual_pct": round(sharpe_rf_annual * 100.0, 2),
+        "metrics": metrics,
+        "bootstrap": bootstrap,
         "annual_returns": yearly,
-        "trading_stats": stats,
-        "method": "固定样本代理策略，次日开盘，分红按除息日近似，未还原历史入池、涨跌停、整手与最低佣金。",
+        "trading_stats": v2_stats,
+        "v2_100_stats": v2_100_stats,
+        "retail_plan_a_stats": retail_stats,
+        "method": (
+            f"V2.0 实盘同源策略（覆盖期初可交易 {len(valid_codes)} 只标的，次日开盘、10bp双边滑点、分段印花税、"
+            "独立 FIFO 补税、T+1派息到账、每半年宽带再平衡 + 因果 TrapGuard）。仍存在当前池事后入选的幸存者偏差，"
+            "须以同池买入持有/年度再平衡及实盘前瞻跟踪为主要评价基准。"
+        ),
         "annual_dividends": annual_div_list,
-        "equity_curve": curve,
-        "recent_trades": trade_log[-25:],
+        "equity_curve": equity_curve,
+        "recent_trades": v2_trades[-30:],
     }

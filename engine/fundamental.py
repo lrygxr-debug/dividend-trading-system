@@ -1,18 +1,19 @@
 """
-基本面选股与「十年股息率 − 十年国债收益率」安全垫估值引擎
-融合：
-  - 用户核心补充逻辑：十年股息率 vs 中国10年期国债收益率差值对比、历史分位安全垫
-  - 图片2第8节《建立自选池：看什么？》四维框架：
-      ① 多年股息率（不看单一年度）
-      ② ROE 与自由现金流（盈利质量与分红底气）
-      ③ 主营业务与分红政策（章程底线、三年规划与承诺）
-      ④ 历史走势安全垫与合理估值区间
+V2.0 可持续股息估值与基本面质量引擎
+
+彻底修复原版三大核心缺陷：
+  1. 根治 540 天报告期槽位去重在 2024–2026 中期分红推广期造成的 +21%~+49% 幽灵股息双算：
+     个股按财年归集完整年度常规分红（首次新增中报时不叠加旧年全额年报，连续有中报时按同口径滚动替换）；
+     ETF 按严格 370 天实际除息现金求和。
+  2. 过滤未来除息日（ex_date > as_of_date 仅作预告展示，不污染历史与当期估值）。
+  3. 废除高噪音且奖赏衰退股的 sp_10y（10年均息减现国债）与惩罚牛股的股息率变异系数，
+     改用平滑无跳变特别分红封顶 + 复权 DPS 稳定成长 + ROE/现金流质量评分。
 """
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from collections import defaultdict
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
@@ -20,145 +21,231 @@ import pandas as pd
 from config.stock_pool import STRATEGY_CONFIG, AssetSpec
 
 
-def _parse_report_slot(report_date: str, ex_date: str) -> str:
-    """区分年报/中报/季报分红槽位，避免相邻年度除息日偏移导致TTM重复计算或漏算。"""
+def _parse_slot(report_date: str) -> str:
     rd = str(report_date or "")
     if len(rd) >= 10 and rd[4] == "-":
         mmdd = rd[5:10]
         if mmdd in ("12-31", "06-30", "09-30", "03-31"):
             return mmdd
-    # ETF 或无标准报告期时，按年度单一槽位处理
-    return "ANNUAL"
+    return "OTHER"
+
+
+def _is_special_profile(profile: str) -> bool:
+    txt = str(profile or "")
+    return ("特别" in txt) or ("特殊" in txt)
+
+
+def _split_factor_between(split_dates: np.ndarray, split_vals: np.ndarray, ev_dt: np.datetime64, cur_dt: np.datetime64) -> float:
+    if len(split_dates) == 0:
+        return 1.0
+    s0 = int(np.searchsorted(split_dates, ev_dt, side="left"))
+    s1 = int(np.searchsorted(split_dates, cur_dt, side="right"))
+    if s1 > s0:
+        f = float(np.prod(split_vals[s0:s1]))
+        return f if f > 0 else 1.0
+    return 1.0
 
 
 def compute_historical_dividend_yield_series(
     raw_df: pd.DataFrame,
     div_df: pd.DataFrame,
     treasury_df: pd.DataFrame,
+    *,
+    is_etf: bool = False,
 ) -> pd.DataFrame:
     """
-    计算过去10年每个交易日的：
-      - split-adjusted TTM 每股现金分红 (ttm_dps)
-      - 真实历史股息率 (div_yield, %)
-      - 当日中国10年期国债收益率 (cgb_10y, %)
-      - 股债利差 (spread = div_yield - cgb_10y, 百分点)
-    严格处理送转股复权因子（BONUS_IT_RATIO），确保历史不复权价与历史分红口径一致。
+    严格因果计算每日：
+      - raw_dps：规范化去双算后的年化每股现金分红（折算至当日股本）
+      - eff_dps：平滑特别分红封顶后的可持续年化每股现金分红
+      - div_yield / effective_div_yield (%)
+      - cgb_10y (%)
+      - spread / effective_spread (百分点)
+      - special_flag (bool)
     """
+    cols = [
+        "date", "close", "ttm_dps", "eff_dps",
+        "div_yield", "effective_div_yield",
+        "cgb_10y", "spread", "effective_spread", "special_flag",
+    ]
     if raw_df is None or raw_df.empty:
-        return pd.DataFrame(columns=["date", "close", "ttm_dps", "div_yield", "cgb_10y", "spread"])
+        return pd.DataFrame(columns=cols)
 
     df = raw_df[["date", "close"]].copy()
+    df["date"] = df["date"].astype(str).str[:10]
+    df["close"] = pd.to_numeric(df["close"], errors="coerce")
     df["date_dt"] = pd.to_datetime(df["date"])
-    df = df.sort_values("date_dt").reset_index(drop=True)
+    df = df.dropna(subset=["close"]).sort_values("date_dt").reset_index(drop=True)
 
-    # 合并中国10年期国债收益率（向前填充周末/节假日微差）
     tdf = treasury_df[["date", "yield_10y"]].copy()
     tdf["date_dt"] = pd.to_datetime(tdf["date"])
     tdf = tdf.sort_values("date_dt")
     merged = pd.merge_asof(df, tdf[["date_dt", "yield_10y"]], on="date_dt", direction="backward")
-    # 首个国债观测日前保持缺失，严禁用未来收益率倒填。
 
     if div_df is None or div_df.empty:
         merged["ttm_dps"] = 0.0
+        merged["eff_dps"] = 0.0
         merged["div_yield"] = 0.0
+        merged["effective_div_yield"] = 0.0
         merged["cgb_10y"] = merged["yield_10y"]
         merged["spread"] = -merged["cgb_10y"]
-        return merged[["date", "close", "ttm_dps", "div_yield", "cgb_10y", "spread"]]
+        merged["effective_spread"] = -merged["cgb_10y"]
+        merged["special_flag"] = False
+        return merged[cols]
 
     events = div_df.copy()
     events["ex_dt"] = pd.to_datetime(events["ex_date"], errors="coerce")
     events = events.dropna(subset=["ex_dt"]).sort_values("ex_dt").reset_index(drop=True)
     events["dps"] = pd.to_numeric(events["dps"], errors="coerce").fillna(0.0)
     events["split_ratio"] = pd.to_numeric(events["split_ratio"], errors="coerce").fillna(1.0)
-    events["slot"] = [
-        _parse_report_slot(r, e) for r, e in zip(events["report_date"], events["ex_date"])
-    ]
+    events["fy"] = events["report_date"].astype(str).str[:4]
+    events["slot"] = [_parse_slot(r) for r in events["report_date"]]
+    events["is_special"] = [_is_special_profile(p) for p in events.get("plan_profile", [""] * len(events))]
 
-    # 预提取数组以加速每日计算
     ex_dates = events["ex_dt"].values
     dps_arr = events["dps"].values
     split_arr = events["split_ratio"].values
+    fy_arr = events["fy"].values
     slot_arr = events["slot"].values
+    special_arr = events["is_special"].values
 
-    # 所有送转股事件（split_ratio > 1）
     split_mask = split_arr > 1.0001
     split_dates = ex_dates[split_mask]
     split_vals = split_arr[split_mask]
 
     dates_np = merged["date_dt"].values
-    closes_np = merged["close"].values
-    ttm_dps_out = np.zeros(len(merged), dtype=float)
+    closes_np = merged["close"].to_numpy(dtype=float)
+    n = len(merged)
+    raw_dps_out = np.zeros(n, dtype=float)
+    eff_dps_out = np.zeros(n, dtype=float)
+    special_out = np.zeros(n, dtype=bool)
 
-    lookback_days = STRATEGY_CONFIG["ttm_dividend_lookback_days"]
-    window_ns = np.timedelta64(lookback_days, "D")  # 兼容中报预披露跨期（保留上一完整财年中报+年报槽位，严格按slot去重防双算）
+    stale_ns = np.timedelta64(STRATEGY_CONFIG["dividend_stale_days"], "D")
+    etf_win_ns = np.timedelta64(STRATEGY_CONFIG["etf_dividend_window_days"], "D")
+    med_mult = STRATEGY_CONFIG["special_dividend_median_mult"]
 
     for i, cur_dt in enumerate(dates_np):
-        # 找出 cur_dt 之前 lookback_days 天内的分红事件
-        idx_end = np.searchsorted(ex_dates, cur_dt, side="right")
+        idx_end = int(np.searchsorted(ex_dates, cur_dt, side="right"))
         if idx_end == 0:
             continue
-        cutoff = cur_dt - window_ns
-        idx_start = np.searchsorted(ex_dates, cutoff, side="left")
-        if idx_start >= idx_end:
+        # 超过 stale_days 无任何新派息视为暂停分红
+        if (cur_dt - ex_dates[idx_end - 1]) > stale_ns:
             continue
 
-        # 每个报告期槽位只保留最新一次（从后向前扫）
-        seen_slots = set()
-        total_dps = 0.0
-        for j in range(idx_end - 1, idx_start - 1, -1):
+        if is_etf:
+            idx_start = int(np.searchsorted(ex_dates, cur_dt - etf_win_ns, side="left"))
+            tot = 0.0
+            for j in range(idx_start, idx_end):
+                if dps_arr[j] <= 0:
+                    continue
+                f = _split_factor_between(split_dates, split_vals, ex_dates[j], cur_dt)
+                tot += float(dps_arr[j]) / f
+            raw_dps_out[i] = tot
+            eff_dps_out[i] = tot
+            continue
+
+        # 个股：按财年归集所有已除息事件（严格折算至当日股本）
+        fy_total: Dict[int, float] = defaultdict(float)
+        fy_slots: Dict[int, Dict[str, float]] = defaultdict(lambda: defaultdict(float))
+        fy_has_annual: set[int] = set()
+        fy_has_special_tag: Dict[int, bool] = defaultdict(bool)
+
+        for j in range(idx_end):
             if dps_arr[j] <= 0:
                 continue
-            sl = slot_arr[j]
-            if sl in seen_slots:
+            fy_s = str(fy_arr[j])
+            if not fy_s.isdigit():
                 continue
-            seen_slots.add(sl)
+            fy = int(fy_s)
+            f = _split_factor_between(split_dates, split_vals, ex_dates[j], cur_dt)
+            adj = float(dps_arr[j]) / f
+            sl = str(slot_arr[j])
+            fy_total[fy] += adj
+            fy_slots[fy][sl] += adj
+            if sl == "12-31":
+                fy_has_annual.add(fy)
+            if special_arr[j]:
+                fy_has_special_tag[fy] = True
 
-            ev_dt = ex_dates[j]
-            adj_dps = float(dps_arr[j])
-            # 若在 ev_dt（含当日）至 cur_dt 之间发生过送转股，将每股分红折算到 cur_dt 的股本口径
-            if len(split_dates) > 0:
-                s_start = np.searchsorted(split_dates, ev_dt, side="left")
-                s_end = np.searchsorted(split_dates, cur_dt, side="right")
-                if s_end > s_start:
-                    factor = float(np.prod(split_vals[s_start:s_end]))
-                    if factor > 0:
-                        adj_dps /= factor
-            total_dps += adj_dps
-        ttm_dps_out[i] = total_dps
+        if not fy_total:
+            continue
 
-    merged["ttm_dps"] = ttm_dps_out
-    merged["div_yield"] = np.where(closes_np > 0, (ttm_dps_out / closes_np) * 100.0, 0.0)
-    # 极端异常单次特别分红封顶显示保护（保留原始值在 annual_yields 中体现，避免极端噪点破坏分位）
+        if fy_has_annual:
+            y_star = max(fy_has_annual)
+            base = fy_total[y_star]
+            next_y = y_star + 1
+            if next_y in fy_total:
+                # 仅当上一完整财年也存在同报告期中报/季报时，才做同口径滚动替换；
+                # 首次新增中期分红绝不叠加到上一年 100% 年报之上，根治 +49% 幽灵双算！
+                next_slots = fy_slots[next_y]
+                if "06-30" in next_slots and "06-30" in fy_slots[y_star]:
+                    cand = base - fy_slots[y_star]["06-30"] + next_slots["06-30"]
+                else:
+                    cand = max(base, fy_total[next_y])
+            else:
+                cand = base
+        else:
+            y_star = max(fy_total)
+            cand = fy_total[y_star]
+
+        # 平滑特别分红封顶：区分「正常稳健分红增长(如美的+20%/年)」与「一次性特别分红异动(如达仁堂+274%同比)」
+        # 仅当显式标注"特别"或单年跳涨超前一年 >80%（或超近3-5年最大值 1.65 倍）时，才触发连续平滑封顶！
+        hist_years = sorted(y for y in fy_has_annual if y < y_star)[-5:]
+        hist_vals = [fy_total[y] for y in hist_years if fy_total[y] > 0]
+        raw_dps_out[i] = cand
+        if len(hist_vals) >= 2:
+            prev_val = hist_vals[-1]
+            med = float(np.median(hist_vals))
+            recent_max = float(max(hist_vals[-3:]))
+            is_jump = (prev_val > 0 and cand > prev_val * 1.80) or (recent_max > 0 and cand > recent_max * 1.65)
+            cap = max(med * med_mult, prev_val * 1.25)
+            if is_jump or fy_has_special_tag.get(y_star, False):
+                eff_dps_out[i] = min(cand, cap)
+                special_out[i] = cand > cap * 1.001
+            else:
+                eff_dps_out[i] = cand
+        else:
+            eff_dps_out[i] = cand
+
+    merged["ttm_dps"] = raw_dps_out
+    merged["eff_dps"] = eff_dps_out
+    merged["div_yield"] = np.where(closes_np > 0, (raw_dps_out / closes_np) * 100.0, 0.0)
+    merged["effective_div_yield"] = np.where(closes_np > 0, (eff_dps_out / closes_np) * 100.0, 0.0)
     merged["cgb_10y"] = merged["yield_10y"]
     merged["spread"] = merged["div_yield"] - merged["cgb_10y"]
-    return merged[["date", "close", "ttm_dps", "div_yield", "cgb_10y", "spread"]]
+    merged["effective_spread"] = merged["effective_div_yield"] - merged["cgb_10y"]
+    merged["special_flag"] = special_out
+    return merged[cols]
 
 
 def compute_annual_yield_breakdown(
     spread_df: pd.DataFrame,
     div_df: pd.DataFrame,
+    as_of_date: str,
 ) -> List[Dict[str, Any]]:
-    """按自然年（近10年）统计每年平均股息率、当年10Y国债均值、股债利差及当年现金分红总额。"""
+    """按自然年统计近 10 年平均有效股息率、10Y 国债均值与已除息每股分红总额（严格过滤未来除息日）。"""
     if spread_df.empty:
         return []
-    tmp = spread_df.copy()
+    tmp = spread_df[spread_df["date"] <= as_of_date].copy()
+    if tmp.empty:
+        return []
     tmp["year"] = tmp["date"].str[:4].astype(int)
     current_year = int(tmp["year"].max())
-    min_year = current_year - 9  # 近10年窗口
+    min_year = current_year - 9
 
     div_by_year: Dict[int, float] = {}
     if div_df is not None and not div_df.empty:
-        ddf = div_df.copy()
-        ddf["yr"] = ddf["ex_date"].astype(str).str[:4].astype(int)
-        for yr, grp in ddf.groupby("yr"):
-            div_by_year[int(yr)] = round(float(grp["dps"].sum()), 4)
+        ddf = div_df[div_df["ex_date"].astype(str).str[:10] <= as_of_date].copy()
+        if not ddf.empty:
+            ddf["yr"] = ddf["ex_date"].astype(str).str[:4].astype(int)
+            for yr, grp in ddf.groupby("yr"):
+                div_by_year[int(yr)] = round(float(grp["dps"].sum()), 4)
 
     rows = []
     for yr in range(min_year, current_year + 1):
         sub = tmp[tmp["year"] == yr]
         if sub.empty:
             continue
-        dy = float(sub["div_yield"].mean())
+        dy = float(sub["effective_div_yield"].mean())
         cgb = float(sub["cgb_10y"].mean())
         rows.append(
             {
@@ -173,142 +260,203 @@ def compute_annual_yield_breakdown(
     return rows
 
 
+def _extract_completed_fy_dps(div_df: pd.DataFrame, as_of_date: str) -> Dict[int, float]:
+    """返回截至 as_of_date 已除息的各完整财年（按最新股本折算）每股现金分红。"""
+    if div_df is None or div_df.empty:
+        return {}
+    ddf = div_df[div_df["ex_date"].astype(str).str[:10] <= as_of_date].sort_values("ex_date", ascending=False)
+    payouts: Dict[int, float] = defaultdict(float)
+    has_annual: set[int] = set()
+    split = 1.0
+    for r in ddf.itertuples():
+        sr = getattr(r, "split_ratio", 1.0)
+        if pd.notna(sr) and float(sr) > 1.0:
+            split *= float(sr)
+        rd = str(getattr(r, "report_date", "") or "")
+        dps = float(getattr(r, "dps", 0.0) or 0.0)
+        if len(rd) >= 4 and rd[:4].isdigit() and dps > 0:
+            fy = int(rd[:4])
+            payouts[fy] += dps / split
+            if _parse_slot(rd) == "12-31":
+                has_annual.add(fy)
+    return {y: round(v, 6) for y, v in payouts.items() if y in has_annual}
+
+
 def analyze_fundamental_and_spread(
     asset: AssetSpec,
     raw_df: pd.DataFrame,
-    qfq_df: pd.DataFrame,
+    pos_qfq_df: pd.DataFrame,
     div_df: pd.DataFrame,
     fin_data: Dict[str, Any],
     quote: Dict[str, Any],
     treasury_df: pd.DataFrame,
+    as_of_date: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    对单只标的执行完整的：
-      1) 十年股息率 vs 十年国债收益率差值与历史分位分析
-      2) 图2四维基本面选股评分（0-100分）与选股分级（核心优选/观察备选/防御债基/谨慎跟踪）
+    V2.0 标的估值与质量分析：
+      - 可持续有效股息率（无双算 + 平滑特别分红封顶）与有效股债利差
+      - 企业盈利质量与复权 DPS 稳定成长评分（0–100，无静态央国企身份分、无 sp_10y）
+      - 单独剥离未来已公告但尚未除息的分红预告（upcoming_dividends）
     """
     latest_cgb_10y = float(treasury_df["yield_10y"].iloc[-1])
-    # 近10年国债10Y均值
     cutoff_10y = (pd.to_datetime(treasury_df["date"].iloc[-1]) - pd.DateOffset(years=10)).strftime("%Y-%m-%d")
     cgb_10y_window = treasury_df[treasury_df["date"] >= cutoff_10y]["yield_10y"]
     cgb_10y_avg = float(cgb_10y_window.mean()) if not cgb_10y_window.empty else latest_cgb_10y
 
-    # 现金/低风险债券 ETF 单独返回防御型属性
+    ref_date = as_of_date or (str(raw_df["date"].iloc[-1])[:10] if raw_df is not None and not raw_df.empty else str(treasury_df["date"].iloc[-1])[:10])
+
+    # 现金 / 低风险债券 ETF 泊车池（货币 ETF 按中债 10Y × 0.85 与下限估算，不以 100 元面值价格涨跌误算负息率）
     if asset.asset_type == "cash_bond_etf":
-        cur_price = quote.get("price") or (float(raw_df["close"].iloc[-1]) if not raw_df.empty else 100.0)
+        cur_price = quote.get("price") or (float(raw_df["close"].iloc[-1]) if raw_df is not None and not raw_df.empty else 100.0)
         ann_ret_1y = None
-        if qfq_df is not None and len(qfq_df) >= 240:
-            ann_ret_1y = round((float(qfq_df["close"].iloc[-1]) / float(qfq_df["close"].iloc[-240]) - 1.0) * 100.0, 2)
+        if pos_qfq_df is not None and len(pos_qfq_df) >= 240:
+            ann_ret_1y = round((float(pos_qfq_df["close"].iloc[-1]) / float(pos_qfq_df["close"].iloc[-240]) - 1.0) * 100.0, 2)
+        if asset.sector == "货币基金":
+            est_y = round(max(STRATEGY_CONFIG["backtest"]["cash_park_floor_annual"] * 100.0, latest_cgb_10y * 0.85), 2)
+        elif "国债" in asset.name:
+            est_y = round(latest_cgb_10y, 2)
+        else:
+            est_y = round(max(latest_cgb_10y, ann_ret_1y or latest_cgb_10y), 2)
         return {
             "code": asset.code,
             "is_bond_cash": True,
             "current_price": round(float(cur_price), 3),
-            "current_div_yield": round(latest_cgb_10y if "国债" in asset.name else (ann_ret_1y or 1.6), 2),
-            "div_yield_10y_avg": None,
-            "div_yield_5y_avg": None,
+            "ttm_dps": 0.0,
+            "effective_dps": 0.0,
+            "current_div_yield": est_y,
+            "effective_div_yield": est_y,
             "current_cgb_10y": round(latest_cgb_10y, 4),
             "cgb_10y_avg": round(cgb_10y_avg, 4),
             "current_spread": 0.0,
             "effective_spread": 0.0,
-            "effective_div_yield": round(latest_cgb_10y if "国债" in asset.name else (ann_ret_1y or 1.6), 2),
-            "spread_10y_avg_vs_now_cgb": None,
-            "spread_10y_hist_avg": None,
+            "screen_spread": 0.0,
+            "div_yield_10y_avg": None,
+            "div_yield_5y_avg": None,
             "spread_10y_percentile": None,
             "consecutive_div_years": 0,
+            "dps_3y_cagr_pct": None,
+            "payout_ratio_pct": None,
+            "special_dividend_spike": False,
+            "upcoming_dividends": [],
             "annual_breakdown": [],
             "spread_history_monthly": [],
             "roe_5y_avg": None,
             "roe_latest": None,
             "fcf_to_np_5y_avg": None,
             "fcf_latest_yi": None,
+            "debt_ratio_pct": None,
             "pe_ttm": None,
             "pb": None,
             "market_cap_yi": quote.get("market_cap_yi"),
-            "fundamental_score": 82.0,
-            "spread_score": 78.0,
+            "spread_score": 0.0,
             "quality_score": 90.0,
-            "score_breakdown": {
-                "dividend_spread_55": 42.0,
-                "roe_fcf_20": 16.0,
-                "soe_scale_policy_15": 15.0,
-                "valuation_cushion_10": 9.0,
-            },
-            "selection_grade": "防御泊车池",
-            "safety_cushion_label": "低风险压舱石",
+            "fundamental_score": 90.0,
             "ann_ret_1y": ann_ret_1y,
         }
 
-    spread_df = compute_historical_dividend_yield_series(raw_df, div_df, treasury_df)
-    # 截取近10年窗口计算10年统计量
+    is_etf = asset.asset_type != "stock"
+    # 剥离未来除息预告
+    upcoming_divs: List[Dict[str, Any]] = []
+    past_div_df = div_df
+    if div_df is not None and not div_df.empty:
+        ex_str = div_df["ex_date"].astype(str).str[:10]
+        fut = div_df[ex_str > ref_date]
+        for r in fut.itertuples():
+            upcoming_divs.append({
+                "ex_date": str(r.ex_date)[:10],
+                "report_date": str(r.report_date)[:10],
+                "dps": round(float(r.dps), 4),
+                "plan_profile": str(getattr(r, "plan_profile", "") or ""),
+            })
+        past_div_df = div_df[ex_str <= ref_date].copy()
+
+    spread_df = compute_historical_dividend_yield_series(raw_df, past_div_df, treasury_df, is_etf=is_etf)
     s10 = spread_df[spread_df["date"] >= cutoff_10y].copy()
     if s10.empty:
         s10 = spread_df.copy()
 
-    # 有效股息率（剔除上市首年尚无除息记录的0值期）
-    valid_s10 = s10[s10["div_yield"] > STRATEGY_CONFIG["min_valid_div_yield_pct"]]
+    valid_s10 = s10[s10["effective_div_yield"] > STRATEGY_CONFIG["min_valid_div_yield_pct"]]
     if valid_s10.empty:
         valid_s10 = s10
 
-    cur_ttm_dps = float(s10["ttm_dps"].iloc[-1]) if not s10.empty else 0.0
+    cur_raw_dps = float(s10["ttm_dps"].iloc[-1]) if not s10.empty else 0.0
+    cur_eff_dps = float(s10["eff_dps"].iloc[-1]) if not s10.empty else 0.0
+    special_spike = bool(s10["special_flag"].iloc[-1]) if not s10.empty else False
+
+    # 财务质量数据（近 5 年年报 + 最新季报）
+    annual_fins = (fin_data or {}).get("annual") or []
+    latest_fin = (fin_data or {}).get("latest") or {}
+    recent_5y_fins = annual_fins[:5]
+
+    # 若个股最近完整年报有扣非/归母 EPS 且当年派息率 > 100% 伴随异常高息，以常规 EPS × payout_cap 再核验
+    latest_ann = recent_5y_fins[0] if recent_5y_fins else {}
+    latest_eps = latest_ann.get("eps")
+    payout_ratio_pct = None
+    if not is_etf and latest_eps is not None and latest_eps > 0 and cur_raw_dps > 0:
+        payout_ratio_pct = round((cur_raw_dps / float(latest_eps)) * 100.0, 1)
+        if special_spike:
+            eps_cap = float(latest_eps) * STRATEGY_CONFIG["special_dividend_payout_cap"]
+            if eps_cap > 0 and cur_eff_dps > eps_cap:
+                cur_eff_dps = eps_cap
+
     live_p = float(quote.get("price")) if quote.get("price") not in (None, 0) else (float(s10["close"].iloc[-1]) if not s10.empty else 0.0)
-    if cur_ttm_dps > 0 and live_p > 0:
-        cur_div_yield = (cur_ttm_dps / live_p) * 100.0
-    else:
-        cur_div_yield = float(s10["div_yield"].iloc[-1]) if not s10.empty else 0.0
-    cur_spread = cur_div_yield - latest_cgb_10y
+    cur_raw_dy = (cur_raw_dps / live_p) * 100.0 if live_p > 0 else 0.0
+    cur_eff_dy = (cur_eff_dps / live_p) * 100.0 if live_p > 0 else 0.0
+    cur_raw_spread = cur_raw_dy - latest_cgb_10y
+    cur_eff_spread = cur_eff_dy - latest_cgb_10y
 
-    div_yield_10y_avg = float(valid_s10["div_yield"].mean()) if not valid_s10.empty else cur_div_yield
-    div_yield_10y_std = float(valid_s10["div_yield"].std()) if len(valid_s10) > 20 else 0.0
-
+    div_yield_10y_avg = float(valid_s10["effective_div_yield"].mean()) if not valid_s10.empty else cur_eff_dy
     cutoff_5y = (pd.to_datetime(treasury_df["date"].iloc[-1]) - pd.DateOffset(years=5)).strftime("%Y-%m-%d")
     s5 = valid_s10[valid_s10["date"] >= cutoff_5y]
-    div_yield_5y_avg = float(s5["div_yield"].mean()) if not s5.empty else div_yield_10y_avg
+    div_yield_5y_avg = float(s5["effective_div_yield"].mean()) if not s5.empty else div_yield_10y_avg
 
-    spread_10y_hist_avg = float(valid_s10["spread"].mean()) if not valid_s10.empty else cur_spread
-    spread_10y_avg_vs_now_cgb = div_yield_10y_avg - latest_cgb_10y
+    spread_pct = float((valid_s10["effective_spread"] <= cur_eff_spread).mean() * 100.0) if len(valid_s10) > 10 else 50.0
 
-    # 当前股债利差在过去10年中的历史分位（越高代表安全垫越厚）
-    if len(valid_s10) > 10:
-        spread_pct = float((valid_s10["spread"] <= cur_spread).mean() * 100.0)
-        yield_pct = float((valid_s10["div_yield"] <= cur_div_yield).mean() * 100.0)
-    else:
-        spread_pct = 50.0
-        yield_pct = 50.0
-
-    # 连续现金分红年数（截至最新完整年度或当年）
-    annual_breakdown = compute_annual_yield_breakdown(s10, div_df)
+    # 连续现金分红年数（严格截止 ref_date）
+    annual_breakdown = compute_annual_yield_breakdown(s10, past_div_df, ref_date)
     consecutive_years = 0
-    if div_df is not None and not div_df.empty:
+    if past_div_df is not None and not past_div_df.empty:
         div_years = sorted(
-            {int(str(d)[:4]) for d, v in zip(div_df["ex_date"], div_df["dps"]) if float(v or 0) > 0},
+            {int(str(d)[:4]) for d, v in zip(past_div_df["ex_date"], past_div_df["dps"]) if float(v or 0) > 0},
             reverse=True,
         )
         if div_years:
-            cur_yr = int(s10["date"].iloc[-1][:4])
+            cur_yr = int(ref_date[:4])
             start_yr = cur_yr if cur_yr in div_years else cur_yr - 1
             y = start_yr
             while y in div_years:
                 consecutive_years += 1
                 y -= 1
 
-    # 导出按月采样的10年股息率与国债收益率历史序列（供前端绘制10年股债利差图）
+    # 复权完整财年 DPS 3 年复合增长率（衡量真实派息成长，而非股价波动！）
+    fy_dps_map = _extract_completed_fy_dps(past_div_df, ref_date)
+    dps_3y_cagr_pct = None
+    dps_cut_count_5y = 0
+    if len(fy_dps_map) >= 2:
+        yrs_sorted = sorted(fy_dps_map.keys())
+        recent_yrs = yrs_sorted[-5:]
+        for k in range(1, len(recent_yrs)):
+            if fy_dps_map[recent_yrs[k]] < fy_dps_map[recent_yrs[k - 1]] * 0.95:
+                dps_cut_count_5y += 1
+        if len(yrs_sorted) >= 4:
+            y_end, y_start = yrs_sorted[-1], yrs_sorted[-4]
+            v_end, v_start = fy_dps_map[y_end], fy_dps_map[y_start]
+            if v_start > 0 and v_end > 0 and (y_end - y_start) > 0:
+                dps_3y_cagr_pct = round(((v_end / v_start) ** (1.0 / (y_end - y_start)) - 1.0) * 100.0, 2)
+
+    # 按月采样 10 年有效股息率与 10Y 国债序列
     s10_m = s10.copy()
     s10_m["ym"] = s10_m["date"].str[:7]
     monthly = s10_m.groupby("ym", as_index=False).last()
     spread_history_monthly = [
         {
             "date": str(r["date"]),
-            "div_yield": round(float(r["div_yield"]), 2),
+            "div_yield": round(float(r["effective_div_yield"]), 2),
             "cgb_10y": round(float(r["cgb_10y"]), 2),
-            "spread": round(float(r["spread"]), 2),
+            "spread": round(float(r["effective_spread"]), 2),
         }
         for _, r in monthly.iterrows()
     ]
-
-    # 财务质量：ROE 与 自由现金流 FCF（取近5年年报）
-    annual_fins = (fin_data or {}).get("annual") or []
-    latest_fin = (fin_data or {}).get("latest") or {}
-    recent_5y_fins = annual_fins[:5]
 
     roes = [f["roe"] for f in recent_5y_fins if f.get("roe") is not None]
     roe_5y_avg = round(float(np.mean(roes)), 2) if roes else None
@@ -320,147 +468,85 @@ def analyze_fundamental_and_spread(
         if f.get("fcf_to_net_profit") is not None and -5.0 < f["fcf_to_net_profit"] < 10.0
     ]
     fcf_to_np_5y_avg = round(float(np.mean(fcf_ratios)), 2) if fcf_ratios else None
-    fcf_latest_yi = (recent_5y_fins[0].get("fcf_yi") if recent_5y_fins else latest_fin.get("fcf_yi"))
-    ocf_latest_yi = (recent_5y_fins[0].get("ocf_yi") if recent_5y_fins else latest_fin.get("ocf_yi"))
+    fcf_latest_yi = recent_5y_fins[0].get("fcf_yi") if recent_5y_fins else latest_fin.get("fcf_yi")
+    ocf_latest_yi = recent_5y_fins[0].get("ocf_yi") if recent_5y_fins else latest_fin.get("ocf_yi")
+    debt_ratio_pct = latest_fin.get("debt_ratio_pct") if latest_fin.get("debt_ratio_pct") is not None else latest_ann.get("debt_ratio_pct")
 
     # ==================================================================
-    # 权重重构：股息率 − 十年国债收益率差值为第一核心（搭配大企业央国企优先级）
+    # V2.0 极简评分：1) 可持续股债利差分 (0–100)  2) 盈利与分红质量分 (0–100)
+    # 彻底删除 sp_10y（奖赏衰退股）、静态央企分与噪音技术分！
     # ==================================================================
-    spike_mult = STRATEGY_CONFIG["special_dividend_spike_mult"]
-    cap_mult = STRATEGY_CONFIG["special_dividend_cap_mult"]
-    special_dividend_spike = bool(div_yield_10y_avg > 0 and cur_div_yield > div_yield_10y_avg * spike_mult)
-    # [经验值·待验证] 若含一次性高额特别分红，按 cap_mult × 十年均息封顶，防单年异常值干扰排位
-    eff_div_yield = min(cur_div_yield, div_yield_10y_avg * cap_mult) if special_dividend_spike else cur_div_yield
-    eff_cur_spread = eff_div_yield - latest_cgb_10y
-    # 用修正值定位历史原始分布，避免异常股息重复抬升当前分与分位分。
-    if len(valid_s10) > 10:
-        spread_pct = float((valid_s10["spread"] <= eff_cur_spread).mean() * 100.0)
+    sp_abs = float(np.clip((cur_eff_spread - 0.5) / 3.5 * 70.0, 0.0, 70.0))
+    sp_pct_pts = float(np.clip(spread_pct / 100.0 * 30.0, 0.0, 30.0))
+    spread_score = round(sp_abs + sp_pct_pts, 1)
 
-    # 1) 股债利差核心分 spread_score（0–100，[经验值·待验证] 线性映射区间 [0.5%, 4.5%]，子权重 38/32/18/7/5）
-    sp_cur = float(np.clip((eff_cur_spread - 0.5) / 4.0 * 38.0, 0.0, 38.0))          # 当前股债利差（38分）
-    sp_10y = float(np.clip((spread_10y_avg_vs_now_cgb - 0.5) / 4.0 * 32.0, 0.0, 32.0))  # 10年均息减现国债（32分）
-    sp_pct = float(np.clip(spread_pct / 100.0 * 18.0, 0.0, 18.0))                    # 10年历史利差分位（18分）
-    sp_con = float(np.clip(consecutive_years / 10.0 * 7.0, 0.0, 7.0))                # 连续现金分红年数（7分）
-    cv = (div_yield_10y_std / div_yield_10y_avg) if div_yield_10y_avg > 0 else 1.0
-    sp_stb = float(np.clip((1.0 - min(cv, 0.8)) / 0.8 * 5.0, 1.0, 5.0))              # 股息稳定性（5分）
-    spread_score = round(sp_cur + sp_10y + sp_pct + sp_con + sp_stb, 1)
-
-    # 2) 企业质量与大企业央国企护城河分 quality_score（0–100，[经验值·待验证] ROE/FCF 40 + 央企市值 30 + 政策估值 30）
-    # - ROE 与自由现金流底气（40分）
-    if asset.asset_type == "dividend_etf":
-        q_roe_fcf = 34.0
-    elif asset.is_financial:
-        r_s = float(np.clip(((roe_5y_avg if roe_5y_avg is not None else 9.0) - 5.0) / 10.0 * 28.0, 8.0, 28.0))
-        pb_val = quote.get("pb") or 0.9
-        pb_b = 12.0 if pb_val <= 1.0 else (9.0 if pb_val <= 1.4 else 6.0)
-        q_roe_fcf = round(r_s + pb_b, 1)
+    if is_etf:
+        quality_score = 88.0  # 50只分散篮子免除个股财报踩雷与期限红利税
     else:
-        r_s = float(np.clip(((roe_5y_avg if roe_5y_avg is not None else 8.0) - 4.0) / 14.0 * 23.0, 4.0, 23.0))
-        if fcf_to_np_5y_avg is None:
-            fcf_s = 10.0
-        elif fcf_to_np_5y_avg >= 1.0:
-            fcf_s = 17.0
-        elif fcf_to_np_5y_avg >= 0.7:
-            fcf_s = 14.0
-        elif fcf_to_np_5y_avg >= 0.4:
-            fcf_s = 10.0
-        elif fcf_to_np_5y_avg >= 0.0:
-            fcf_s = 6.0
+        # 1) 5年 ROE 水平与稳定性 (35分)
+        roe_base = float(np.clip(((roe_5y_avg if roe_5y_avg is not None else 9.0) - 5.0) / 13.0 * 35.0, 5.0, 35.0))
+        # 2) 现金流/金融安全垫 (30分：金融禁用工业FCF)
+        if asset.is_financial:
+            pb_val = quote.get("pb")
+            pb_pts = 18.0 if (pb_val is not None and pb_val <= 1.0) else (13.0 if (pb_val is not None and pb_val <= 1.4) else 8.0)
+            roe_std = float(np.std(roes)) if len(roes) >= 3 else 2.0
+            stab_pts = float(np.clip(12.0 - roe_std * 2.0, 4.0, 12.0))
+            cash_pts = pb_pts + stab_pts
         else:
-            fcf_s = 2.0
-        q_roe_fcf = round(r_s + fcf_s, 1)
+            if fcf_to_np_5y_avg is None:
+                fcf_p = 12.0
+            elif fcf_to_np_5y_avg >= 1.0:
+                fcf_p = 22.0
+            elif fcf_to_np_5y_avg >= 0.7:
+                fcf_p = 18.0
+            elif fcf_to_np_5y_avg >= 0.4:
+                fcf_p = 13.0
+            elif fcf_to_np_5y_avg >= 0.0:
+                fcf_p = 8.0
+            else:
+                fcf_p = 3.0
+            # 负债率温和约束（公用/交运略放宽）
+            if debt_ratio_pct is None:
+                debt_p = 5.0
+            elif debt_ratio_pct <= 50.0:
+                debt_p = 8.0
+            elif debt_ratio_pct <= 68.0:
+                debt_p = 6.0
+            else:
+                debt_p = 3.0
+            cash_pts = fcf_p + debt_p
+        # 3) 真实复权 DPS 持续性与成长 (20分)
+        cagr_pts = 10.0 if dps_3y_cagr_pct is None else float(np.clip((dps_3y_cagr_pct + 5.0) / 15.0 * 12.0, 0.0, 12.0))
+        cont_pts = max(0.0, 8.0 - dps_cut_count_5y * 3.0)
+        dps_pts = cagr_pts + cont_pts
+        # 4) 分红章程承诺 (15分)
+        pol_pts = {"A": 15.0, "B": 11.0, "C": 7.0}.get(asset.policy_grade, 10.0)
+        quality_score = round(float(np.clip(roe_base + cash_pts + dps_pts + pol_pts, 10.0, 100.0)), 1)
 
-    # - 央国企信用与大企业市值护城河（30分：化繁为简，优先千亿级央国企大企业）
-    owner_pts = {
-        "央企": 15.0,
-        "ETF": 15.0,
-        "国资大金融": 14.0,
-        "国企": 13.0,
-        "国资蓝筹": 13.0,
-        "优质民企特例": 12.0,
-    }.get(asset.ownership, 10.0)
-    mcap = quote.get("market_cap_yi") or 0.0
-    if asset.asset_type == "dividend_etf":
-        scale_pts = 14.0
-    elif mcap >= 5000:
-        scale_pts = 15.0   # 五千亿~三万亿级超大央国企/美的巨头
-    elif mcap >= 900:
-        scale_pts = 12.5   # 千亿级行业龙头大企业
-    elif mcap >= 300:
-        scale_pts = 8.0    # 中型国企
-    else:
-        scale_pts = 5.0    # 偏小市值国企（保留但优先级低于千亿大企业）
-    q_soe_scale = round(owner_pts + scale_pts, 1)
-
-    # - 分红章程承诺与估值合理度（30分）
-    pol_pts = {"A": 22.0, "B": 16.0, "C": 10.0}.get(asset.policy_grade, 14.0)
-    pe_val = quote.get("pe_ttm")
-    if asset.asset_type == "dividend_etf":
-        pe_pts = 6.5
-    elif pe_val is not None and pe_val > 0:
-        if pe_val <= 10:
-            pe_pts = 8.0
-        elif pe_val <= 15:
-            pe_pts = 7.0
-        elif pe_val <= 20:
-            pe_pts = 5.5
-        elif pe_val <= 25:
-            pe_pts = 3.5
-        else:
-            pe_pts = 1.5
-    else:
-        pe_pts = 4.5
-    q_policy_val = round(pol_pts + pe_pts, 1)
-
-    quality_score = round(min(100.0, q_roe_fcf + q_soe_scale + q_policy_val), 1)
-
-    # 基本面总分（股债利差占 67% 主导 + 大企业质量占 33%）
-    total_score = round(spread_score * 0.67 + quality_score * 0.33, 1)
-
-    # 便于前端体检条展示的 4 项拆解（合计 100 分，股债利差独占 55 分）
-    bd_spread_55 = round(spread_score * 0.55, 1)
-    bd_roe_20 = round((q_roe_fcf / 40.0) * 20.0, 1)
-    bd_soe_15 = round((q_soe_scale / 30.0) * 15.0, 1)
-    bd_pol_10 = round((q_policy_val / 30.0) * 10.0, 1)
-
-    if total_score >= 72 and eff_cur_spread >= STRATEGY_CONFIG["spread_good"]:
-        grade = "A级·核心优选池"
-    elif total_score >= 60 and eff_cur_spread >= STRATEGY_CONFIG["spread_min_pass"]:
-        grade = "B级·稳健备选池"
-    else:
-        grade = "C级·谨慎观察池"
-
-    if eff_cur_spread >= STRATEGY_CONFIG["spread_excellent"] and spread_pct >= 60:
-        cushion_label = "极厚安全垫"
-    elif eff_cur_spread >= STRATEGY_CONFIG["spread_good"] and spread_pct >= 40:
-        cushion_label = "较厚安全垫"
-    elif eff_cur_spread >= STRATEGY_CONFIG["spread_min_pass"]:
-        cushion_label = "合理安全垫"
-    else:
-        cushion_label = "安全垫偏薄"
+    fundamental_score = round(spread_score * 0.55 + quality_score * 0.45, 1)
 
     return {
         "code": asset.code,
         "is_bond_cash": False,
-        "current_price": round(float(quote.get("price") or s10["close"].iloc[-1]), 3),
-        "ttm_dps": round(cur_ttm_dps, 4),
-        "current_div_yield": round(cur_div_yield, 2),
-        "effective_div_yield": round(eff_div_yield, 2),
-        "effective_dps": round(eff_div_yield * live_p / 100, 8),
-        "screen_spread": round(eff_cur_spread, 8),
-        "div_yield_5y_avg": round(div_yield_5y_avg, 2),
-        "div_yield_10y_avg": round(div_yield_10y_avg, 2),
-        "div_yield_10y_std": round(div_yield_10y_std, 2),
-        "div_yield_10y_percentile": round(yield_pct, 1),
+        "current_price": round(live_p, 3),
+        "ttm_dps": round(cur_raw_dps, 4),
+        "effective_dps": round(cur_eff_dps, 6),
+        "current_div_yield": round(cur_raw_dy, 2),
+        "effective_div_yield": round(cur_eff_dy, 2),
         "current_cgb_10y": round(latest_cgb_10y, 4),
         "cgb_10y_avg": round(cgb_10y_avg, 4),
-        "current_spread": round(cur_spread, 2),
-        "effective_spread": round(eff_cur_spread, 2),
-        "spread_10y_avg_vs_now_cgb": round(spread_10y_avg_vs_now_cgb, 2),
-        "spread_10y_hist_avg": round(spread_10y_hist_avg, 2),
+        "current_spread": round(cur_raw_spread, 2),
+        "effective_spread": round(cur_eff_spread, 2),
+        "screen_spread": round(cur_eff_spread, 6),
+        "div_yield_5y_avg": round(div_yield_5y_avg, 2),
+        "div_yield_10y_avg": round(div_yield_10y_avg, 2),
         "spread_10y_percentile": round(spread_pct, 1),
         "consecutive_div_years": consecutive_years,
-        "special_dividend_spike": special_dividend_spike,
+        "dps_3y_cagr_pct": dps_3y_cagr_pct,
+        "dps_cut_count_5y": dps_cut_count_5y,
+        "payout_ratio_pct": payout_ratio_pct,
+        "special_dividend_spike": special_spike,
+        "upcoming_dividends": upcoming_divs,
         "annual_breakdown": annual_breakdown,
         "spread_history_monthly": spread_history_monthly,
         "roe_5y_avg": roe_5y_avg,
@@ -468,19 +554,12 @@ def analyze_fundamental_and_spread(
         "fcf_to_np_5y_avg": fcf_to_np_5y_avg,
         "fcf_latest_yi": fcf_latest_yi,
         "ocf_latest_yi": ocf_latest_yi,
+        "debt_ratio_pct": debt_ratio_pct,
         "pe_ttm": quote.get("pe_ttm"),
         "pb": quote.get("pb"),
         "market_cap_yi": quote.get("market_cap_yi"),
         "spread_score": spread_score,
         "quality_score": quality_score,
-        "fundamental_score": total_score,
-        "score_breakdown": {
-            "dividend_spread_55": bd_spread_55,
-            "roe_fcf_20": bd_roe_20,
-            "soe_scale_policy_15": bd_soe_15,
-            "valuation_cushion_10": bd_pol_10,
-        },
-        "selection_grade": grade,
-        "safety_cushion_label": cushion_label,
+        "fundamental_score": fundamental_score,
         "annual_financials": recent_5y_fins,
     }
