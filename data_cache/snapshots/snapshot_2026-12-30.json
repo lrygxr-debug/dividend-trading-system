@@ -2,8 +2,8 @@
   "schema_version": "2.0",
   "as_of_date": "2026-12-30",
   "latest_cgb_10y": 1.5589,
-  "avg_pool_div_yield": 4.1,
-  "avg_pool_spread": 2.54,
+  "avg_pool_div_yield": 4.05,
+  "avg_pool_spread": 2.49,
   "assets": {
     "511880": {
       "name": "银华日利ETF",
@@ -59,6 +59,17 @@
       "status_label": "可配置·核心底仓",
       "below_sma250": false,
       "vol_60d_pct": 14.29
+    },
+    "515450": {
+      "name": "红利低波50ETF南方",
+      "price": 1.56,
+      "div_yield": 3.21,
+      "raw_div_yield": 3.21,
+      "spread": 1.65,
+      "status": "ELIGIBLE",
+      "status_label": "可配置·核心底仓",
+      "below_sma250": false,
+      "vol_60d_pct": 12.44
     },
     "600900": {
       "name": "长江电力",
@@ -195,9 +206,9 @@
     "600887": {
       "name": "伊利股份",
       "price": 34.69,
-      "div_yield": 3.98,
-      "raw_div_yield": 3.98,
-      "spread": 2.42,
+      "div_yield": 3.81,
+      "raw_div_yield": 3.81,
+      "spread": 2.25,
       "status": "ELIGIBLE",
       "status_label": "可配置·通过体检",
       "below_sma250": false,
