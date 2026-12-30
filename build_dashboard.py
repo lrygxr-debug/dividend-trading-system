@@ -1,5 +1,5 @@
 """
-V2.0 极简单文件离线 HTML 仪表盘打包器
+V2.0.2 极简单文件离线 HTML 仪表盘打包器
 彻底去除所有外部 CDN（包括 gstatic.com Tailwind），产出 100% 离线可用、国内秒开的
 output/dashboard.html 与 docs/index.html。
 """
@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from config.stock_pool import DATA_FETCH_CONFIG, STRATEGY_CONFIG
+from config.stock_pool import ALLOCATION_PLANS, DATA_FETCH_CONFIG, ETF_SECTOR_LOOKTHROUGH, STRATEGY_CONFIG
 
 ROOT = Path(__file__).resolve().parent
 OUTPUT_DIR = ROOT / "output"
@@ -35,13 +35,14 @@ def pack_report_for_ui(report: Dict[str, Any]) -> Dict[str, Any]:
         if sampled[-1]["date"] != ec[-1]["date"]:
             sampled.append(ec[-1])
         has_tr = "hs300_tr" in sampled[0]
+        # 统一按 85% 真现金口径绘制同风险敞口对照曲线（含 12万 50/35/15 方案A 与沪深300含息）
         bt_packed["equity_curve"] = [
             [
                 r["date"][:7],
                 round(r["strategy"], 3),
-                round(r["buy_hold"], 3),
-                round(r["annual_rebal"], 3),
-                round(r.get("dividend_etf", 1.0), 3),
+                round(r.get("buy_hold_85", r["buy_hold"]), 3),
+                round(r.get("annual_rebal_85", r["annual_rebal"]), 3),
+                round(r.get("dividend_etf_85", r.get("dividend_etf", 1.0)), 3),
                 round(r["hs300_tr"] if has_tr else r["hs300_price"], 3),
                 round(r["retail_plan_a"], 3),
             ]
@@ -79,13 +80,18 @@ def pack_report_for_ui(report: Dict[str, Any]) -> Dict[str, Any]:
 
     cfg = report.get("strategy_config") or STRATEGY_CONFIG
     ui_config = {
-        "version": cfg.get("version", "2.0"),
-        "sleeve_role": cfg.get("sleeve_role", "50% 红利防御仓"),
+        "version": cfg.get("version", STRATEGY_CONFIG["version"]),
+        "sleeve_role": cfg.get("sleeve_role", STRATEGY_CONFIG["sleeve_role"]),
         "spread_excellent": cfg["spread_excellent"],
         "spread_good": cfg["spread_good"],
         "spread_min_pass": cfg["spread_min_pass"],
+        "trap_exit_dps_cut_pct": cfg["trap_exit_dps_cut_pct"],
+        "trap_exit_ma_buffer_pct": cfg["trap_exit_ma_buffer_pct"],
+        "trap_exit_confirm_days": cfg["trap_exit_confirm_days"],
         "board_lot_shares": cfg["board_lot_shares"],
         "min_commission_rmb": cfg["min_commission_rmb"],
+        "commission_rate": cfg["commission_rate"],
+        "stamp_duty_sell": cfg["stamp_duty_sell"],
         "max_single_stock_weight_pct": round(cfg["max_single_stock_weight"] * 100.0, 1),
         "max_lookthrough_sector_weight_pct": round(cfg["max_lookthrough_sector_weight"] * 100.0, 1),
         "dividend_tax_short_days": cfg["dividend_tax_short_days"],
@@ -103,10 +109,12 @@ def pack_report_for_ui(report: Dict[str, Any]) -> Dict[str, Any]:
         "default_sim_volatility_pct": cfg["default_sim_volatility_pct"],
         "default_sim_inflation_pct": cfg["default_sim_inflation_pct"],
         "default_sim_after_tax_ratio": cfg["default_sim_after_tax_ratio"],
+        "etf_lookthrough": ETF_SECTOR_LOOKTHROUGH,
+        "plan_defs": ALLOCATION_PLANS,
     }
 
     return {
-        "version": "2.0",
+        "version": STRATEGY_CONFIG["version"],
         "as_of": report["as_of_date"],
         "generated_at": report.get("generated_at", ""),
         "config": ui_config,
@@ -115,7 +123,6 @@ def pack_report_for_ui(report: Dict[str, Any]) -> Dict[str, Any]:
         "market": report["market"],
         "daily_viewpoint": report.get("daily_viewpoint", {}),
         "allocation_plans": report["allocation_plans"],
-        "freedom_simulation": report.get("freedom_simulation", {}),
         "backtest": bt_packed,
         "assets": assets_packed,
     }
@@ -152,7 +159,7 @@ def build_dashboard(
                 tgt.parent.mkdir(parents=True, exist_ok=True)
                 tgt.write_text(html, encoding="utf-8")
 
-    print(f"V2.0 Dashboard built (zero external CDN): {out_path} ({len(html) / 1024:.1f} KB)")
+    print(f"V{STRATEGY_CONFIG['version']} Dashboard built (zero external CDN): {out_path} ({len(html) / 1024:.1f} KB)")
     return out_path
 
 

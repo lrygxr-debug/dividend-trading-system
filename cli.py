@@ -121,15 +121,17 @@ def main() -> None:
     bt = report.get("backtest") or {}
     if bt.get("available"):
         ms = bt["metrics"]["strategy"]
-        mbh = bt["metrics"]["buy_hold"]
+        mar85 = bt["metrics"]["annual_rebal_85"]
         mret = bt["metrics"]["retail_plan_a"]
         m300 = bt["metrics"].get("hs300_tr") or bt["metrics"]["hs300_price"]
+        ts = bt["trading_stats"]
+        rs = bt["retail_plan_a_stats"]
         print("-" * 98)
         print(
-            f"[V2.0 同源回测 {len(bt['universe'])}股 含10bp滑点] "
-            f"V2.0(85%) CAGR {ms['cagr_pct']:.2f}% (MDD {ms['max_drawdown_pct']:.2f}%, Sharpe {ms['sharpe_ratio']:.2f}) | "
-            f"12万整手方案A CAGR {mret['cagr_pct']:.2f}% | "
-            f"同池持有 {mbh['cagr_pct']:.2f}% | 沪深300含息 {m300['cagr_pct']:.2f}%"
+            f"[V2.0.2 因果回测 {len(bt['universe'])}股 10bp滑点] "
+            f"稳健版(85%真现金,均现{ts['avg_cash_pct']}%) CAGR {ms['cagr_pct']:.2f}% (MDD {ms['max_drawdown_pct']:.2f}%, Sharpe {ms['sharpe_ratio']:.2f}) | "
+            f"同池85%年度再平衡 {mar85['cagr_pct']:.2f}% (MDD {mar85['max_drawdown_pct']:.2f}%) | "
+            f"12万50/35/15方案A(均现{rs['avg_cash_pct']}%) {mret['cagr_pct']:.2f}% | 沪深300含息 {m300['cagr_pct']:.2f}%"
         )
     print("=" * 98)
 

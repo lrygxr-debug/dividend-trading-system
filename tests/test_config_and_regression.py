@@ -1,5 +1,5 @@
 """
-V2.0 参数边界校验、税费口径与全管线离线回放回归测试。
+V2.0.2 参数边界校验、税费口径与全管线离线/联网回放回归测试。
 离线运行：python -X utf8 -m pytest -q
 缓存回放：$env:DIVIDEND_TEST_CACHE="data_cache"; python -X utf8 -m pytest -q
 """
@@ -21,7 +21,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from build_dashboard import pack_report_for_ui
-from config.stock_pool import STRATEGY_CONFIG, validate_strategy_config
+from config.stock_pool import STOCK_POOL, STRATEGY_CONFIG, validate_strategy_config
 from engine.tax_and_position import compute_fifo_tax_impact, dividend_tax_rate_by_days, simulate_dividend_freedom
 from pipeline import run_full_pipeline
 
@@ -35,7 +35,7 @@ def test_config_validation_boundaries() -> None:
         validate_strategy_config(bad_sp)
 
     bad_cut = copy.deepcopy(STRATEGY_CONFIG)
-    bad_cut["dps_cut_review_pct"] = 25.0
+    bad_cut["dps_cut_review_pct"] = 30.0
     with pytest.raises(ValueError):
         validate_strategy_config(bad_cut)
 
@@ -49,6 +49,11 @@ def test_config_validation_boundaries() -> None:
     with pytest.raises(ValueError):
         validate_strategy_config(bad_cap)
 
+    bad_buf = copy.deepcopy(STRATEGY_CONFIG)
+    bad_buf["trap_exit_confirm_days"] = 0
+    with pytest.raises(ValueError):
+        validate_strategy_config(bad_buf)
+
 
 def test_fifo_tax_boundaries_and_no_ex_div() -> None:
     assert dividend_tax_rate_by_days(30, is_etf=False) == 0.20
@@ -57,7 +62,6 @@ def test_fifo_tax_boundaries_and_no_ex_div() -> None:
     assert dividend_tax_rate_by_days(366, is_etf=False) == 0.00
     assert dividend_tax_rate_by_days(5, is_etf=True) == 0.00
 
-    # 未跨除息日即使持股 10 天也无红利税
     no_ex = compute_fifo_tax_impact(5.0, holding_days=10, annual_turnover=1.0, is_etf=False, crossed_ex_div=False)
     assert no_ex["tax_rate_pct"] == 0.0
     assert abs(no_ex["after_tax_yield_pct"] - 5.0) < 1e-6
@@ -70,8 +74,8 @@ def test_fifo_tax_boundaries_and_no_ex_div() -> None:
 
 def test_monte_carlo_freedom_sim_invariants() -> None:
     res = simulate_dividend_freedom(
-        initial_capital=240_000, annual_contribution=50_000, target_annual_expense=60_000,
-        dividend_yield_pct=4.2, dividend_growth_pct=2.0, annual_volatility_pct=16.0,
+        initial_capital=120_000, annual_contribution=50_000, target_annual_expense=60_000,
+        dividend_yield_pct=4.0, dividend_growth_pct=2.0, annual_volatility_pct=16.0,
         inflation_pct=2.0, years=18, n_paths=500,
     )
     assert res["model"] == "stochastic_monte_carlo_v2"
@@ -117,7 +121,6 @@ def _run_isolated_pipeline(source: Path | None = None) -> None:
             dashboard = (output / "dashboard.html").read_bytes()
             assert dashboard and dashboard == (root / "docs/index.html").read_bytes()
             assert b"__EMBEDDED_DATA_PLACEHOLDER__" not in dashboard
-            # 严禁依赖外部 CDN（如 gstatic.com Tailwind），确保国内断网离线秒开
             assert b"gstatic.com" not in dashboard
             assert b"tailwindcss" not in dashboard
 
@@ -125,15 +128,16 @@ def _run_isolated_pipeline(source: Path | None = None) -> None:
 def _check_pipeline_and_ui_config_sync() -> None:
     report = run_full_pipeline(force_refresh=False, run_backtest=True)
     packed = pack_report_for_ui(report)
-    assert packed["version"] == "2.0"
-    assert len(packed["assets"]) == 23
+    assert packed["version"] == STRATEGY_CONFIG["version"]
+    assert len(packed["assets"]) == len(STOCK_POOL)
+    assert "freedom_simulation" not in packed  # 清除前端不读取的冗余序列化
 
-    # 1. 验证所有等比前复权 K 线严格为正，彻底根治负价格污染
+    # 1. 验证所有等比前复权 K 线严格为正
     for a in packed["assets"]:
         for bar in a["dc"]:
             assert bar[3] > 0 and bar[4] > 0, f"{a['asset']['code']} 出现非正 K 线价格: {bar}"
 
-    # 2. 验证待复核/硬退出标的在全部配置方案中权重严格归零，且穿透大类行业不超 35% 红线
+    # 2. 验证所有非 ELIGIBLE 权益标的（含 ETF）权重严格归零，且实买穿透行业不超 35% 红线、整手资金守恒
     flagged_codes = {
         a["asset"]["code"] for a in packed["assets"]
         if not a["fundamental"]["is_bond_cash"] and a["signal"]["status"] != "ELIGIBLE"
@@ -142,10 +146,18 @@ def _check_pipeline_and_ui_config_sync() -> None:
         holding_codes = {h["code"] for h in plan["holdings"]}
         assert not (holding_codes & flagged_codes), f"方案 {pid} 错误纳入了非 ELIGIBLE 标的: {holding_codes & flagged_codes}"
         assert plan["risk"]["max_equity_sector_pct"] <= STRATEGY_CONFIG["max_lookthrough_sector_weight"] * 100.0 + 0.5
+        assert abs(plan["actual_invested_rmb"] + plan["idle_cash_rmb"] - plan["base_capital_rmb"]) <= 5.0
 
-    # 3. 验证 V2.0 同源回测指标完整且全部成交严格在信号日次日开盘
+    # 3. 验证 V2.0.2 严格因果回测：真现金安全垫守恒、免税批减仓零红利税、12万方案A防僵尸膨胀
     bt = report["backtest"]
-    assert bt["available"] and bt["version"] == "2.0"
-    assert {"strategy", "v2_100", "retail_plan_a", "buy_hold", "annual_rebal", "matched_cash"} <= bt["metrics"].keys()
+    assert bt["available"] and bt["version"] == STRATEGY_CONFIG["version"]
+    assert {
+        "strategy", "v2_100", "retail_plan_a", "annual_rebal_85", "buy_hold_85",
+        "buy_hold", "annual_rebal", "matched_cash",
+    } <= bt["metrics"].keys()
     assert all(t["date"] > t["signal_date"] for t in bt["recent_trades"])
     assert 0.5 <= bt["sharpe_rf_annual_pct"] <= 6.0
+    assert bt["trading_stats"]["avg_cash_pct"] >= 12.0
+    assert bt["trading_stats"]["trim_div_tax_paid_rmb"] == 0.0
+    assert bt["retail_plan_a_stats"]["avg_cash_pct"] >= 12.0
+    assert bt["retail_plan_a_stats"]["max_stocks_held"] <= 6

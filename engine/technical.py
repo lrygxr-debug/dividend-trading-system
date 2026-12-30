@@ -1,15 +1,11 @@
 """
-V2.0 极简趋势与波动率引擎
+V2.0.2 极简趋势与波动率引擎
 
-经独立消融实验与跨 33 股截面 IC 实证确认：
-  - RSI(6/14)、MACD、布林带、肯特纳、VWAP、ADX 及「跌破120日/60周线买入」均无正期望超额收益；
-  - 60 日年化低波动率（vol_60d）是全库最稳健的 1 年期前瞻因子（IC = -0.122）；
-  - 250 日年线（sma250）用于 TrapGuard 价值陷阱退出时的趋势破坏确认。
-
-因此本模块彻底清除噪音择时评分，仅保留：
-  1. vol_60d（60日年化波动率）— 参与 V2.0 波动率倒数定权；
-  2. sma250（250日年线）— 参与 TrapGuard 硬退出阀确认；
-  3. sma120 / wma60 / atr14 / drawdown_250d — 仅作客观图表与风险观察，不参与买卖打分。
+仅保留实证有效的两项特征（彻底清除 RSI/MACD/ADX/布林带/VWAP/跷跷板噪音）：
+  1. vol_60d（60日年化波动率）— 参与波动率倒数定权；
+  2. sma250（250日年线）及非对称滞后确认带（连续 5 日低于 SMA250×0.97 / 连续 20 日高于 SMA250×1.03）—
+     用于 TrapGuard 硬退出阀趋势破坏确认，消除 1% 临界反复横跳；
+  3. sma120 / wma60 / atr14 / drawdown_250d — 仅作客观图表与风险观察，0% 权重。
 """
 
 from __future__ import annotations
@@ -23,7 +19,7 @@ from config.stock_pool import STRATEGY_CONFIG
 
 
 def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
-    """计算 V2.0 所需的极简趋势与波动率特征（要求输入为正值因果或等比复权序列）。"""
+    """计算极简趋势与波动率特征（要求输入为正值因果或等比复权序列）。"""
     if df is None or df.empty:
         return pd.DataFrame()
     out = df.copy().reset_index(drop=True)
@@ -51,17 +47,30 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
 
     roll_hi_250 = h.rolling(250, min_periods=40).max()
     out["drawdown_250d_pct"] = (c / roll_hi_250.replace(0, np.nan) - 1.0) * 100.0
+
+    # TrapGuard 非对称滞后确认带序列（实盘与回测完全共用）
+    exit_buf = 1.0 - STRATEGY_CONFIG["trap_exit_ma_buffer_pct"] / 100.0
+    exit_days = int(STRATEGY_CONFIG["trap_exit_confirm_days"])
+    rec_buf = 1.0 + STRATEGY_CONFIG["trap_recover_ma_buffer_pct"] / 100.0
+    rec_days = int(STRATEGY_CONFIG["trap_recover_confirm_days"])
+
+    raw_below = (c < out["sma250"] * exit_buf).fillna(False).astype(int)
+    raw_above = (c > out["sma250"] * rec_buf).fillna(False).astype(int)
+    out["below_sma250_confirmed"] = raw_below.rolling(exit_days, min_periods=exit_days).sum().ge(exit_days).fillna(False)
+    out["above_sma250_recovered"] = raw_above.rolling(rec_days, min_periods=rec_days).sum().ge(rec_days).fillna(False)
     return out
 
 
 def summarize_trend_vol(daily_ind: pd.DataFrame, weekly_ind: Optional[pd.DataFrame] = None) -> Dict[str, Any]:
-    """提取最新交易日的 250 日年线状态、60 日年化波动率及纯观察参考指标。"""
+    """提取最新交易日的 250 日年线状态（含滞后确认带）、60 日年化波动率及纯观察参考指标。"""
     if daily_ind is None or len(daily_ind) < 30:
         return {
             "available": False,
             "close": None,
             "sma250": None,
             "below_sma250": False,
+            "below_sma250_confirmed": False,
+            "above_sma250_recovered": False,
             "dist_sma250_pct": None,
             "sma120_obs": None,
             "dist_sma120_obs_pct": None,
@@ -84,6 +93,8 @@ def summarize_trend_vol(daily_ind: pd.DataFrame, weekly_ind: Optional[pd.DataFra
     sma250 = _f(last.get("sma250"), 3)
     sma120 = _f(last.get("sma120"), 3)
     below_250 = bool(sma250 is not None and c < sma250)
+    below_250_conf = bool(last.get("below_sma250_confirmed", False))
+    above_250_rec = bool(last.get("above_sma250_recovered", False))
     dist_250 = round((c / sma250 - 1.0) * 100.0, 2) if sma250 else None
     dist_120 = round((c / sma120 - 1.0) * 100.0, 2) if sma120 else None
 
@@ -104,6 +115,8 @@ def summarize_trend_vol(daily_ind: pd.DataFrame, weekly_ind: Optional[pd.DataFra
         "close": round(c, 3),
         "sma250": sma250,
         "below_sma250": below_250,
+        "below_sma250_confirmed": below_250_conf,
+        "above_sma250_recovered": above_250_rec,
         "dist_sma250_pct": dist_250,
         "sma120_obs": sma120,
         "dist_sma120_obs_pct": dist_120,

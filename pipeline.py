@@ -237,7 +237,7 @@ def run_full_pipeline(
         status_counts[st] = status_counts.get(st, 0) + 1
 
     summary_dict = {
-        "version": "2.0",
+        "version": STRATEGY_CONFIG["version"],
         "sleeve_role": STRATEGY_CONFIG["sleeve_role"],
         "total_pool_count": len(analyzed_assets),
         "equity_count": len(equity_assets),
@@ -265,7 +265,7 @@ def run_full_pipeline(
     )
 
     report = _sanitize_for_json({
-        "version": "2.0",
+        "version": STRATEGY_CONFIG["version"],
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "as_of_date": as_of_date,
         "strategy_config": STRATEGY_CONFIG,
@@ -301,8 +301,10 @@ def _write_markdown_report(report: Dict[str, Any], path: Path) -> None:
     plan_a = (report.get("allocation_plans") or {}).get("A_retail_core") or {}
     risk_a = plan_a.get("risk") or {}
 
+    eqs = [a for a in report["assets"] if not a["fundamental"].get("is_bond_cash")]
+    eqs.sort(key=lambda x: (x["signal"]["priority"], x["signal"]["v2_weight_score"]), reverse=True)
     lines = [
-        f"# 红利防御仓 V2.0 · 体检与再平衡报告（{report['as_of_date']}）",
+        f"# 红利防御仓 V{report.get('version', '2.0.2')} · 体检与再平衡报告（{report['as_of_date']}）",
         "",
         "## 一、核心概览（50% 红利防御仓 · 零技术择时噪音）",
         f"- **中国 10 年期国债收益率**：`{s['latest_cgb_10y']:.4f}%`（近10年均值 `{report['treasury']['avg_10y_over_10yr']:.2f}%`）",
@@ -310,13 +312,10 @@ def _write_markdown_report(report: Dict[str, Any], path: Path) -> None:
         f"- **池均有效股息率 / 有效利差**：`{s['avg_pool_div_yield']:.2f}%` / **`+{s['avg_pool_spread']:.2f}%`**（通过门禁均值 **`+{s['avg_eligible_spread']:.2f}%`**）",
         f"- **宏观背景观察（0%权重）**：{report['market']['regime_label']}",
         "",
-        "## 二、精选 19 只红利权益安全体检与 V2.0 排序",
+        f"## 二、精选 {len(eqs)} 只红利权益安全体检与 V{report.get('version', '2.0.2')} 排序",
         "| 代码 | 名称 | 大类行业 | 现价 | 有效息率 | 有效利差 | 3年DPS增 | 5年ROE | 60日波动 | 距250日年线 | V2权重分 | 门禁状态 |",
         "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
-
-    eqs = [a for a in report["assets"] if not a["fundamental"].get("is_bond_cash")]
-    eqs.sort(key=lambda x: (x["signal"]["priority"], x["signal"]["v2_weight_score"]), reverse=True)
     for item in eqs:
         a, f, tv, sig = item["asset"], item["fundamental"], item["trend_vol"], item["signal"]
         cagr_s = f"{f['dps_3y_cagr_pct']:+.1f}%" if f.get("dps_3y_cagr_pct") is not None else "-"
@@ -332,45 +331,52 @@ def _write_markdown_report(report: Dict[str, Any], path: Path) -> None:
     if plan_a:
         lines.extend([
             "",
-            f"## 三、方案 A 中小资金示例（本金 ¥{plan_a['base_capital_rmb']:,.0f}，静态收益率 {plan_a['expected_portfolio_yield_pct']:.2f}%）",
-            f"- **ETF 穿透大类行业**：{risk_a.get('lookthrough_groups', {})}（单行业上限 35%）",
+            f"## 三、方案 A 12万级双底仓实操清单（本金 ¥{plan_a['base_capital_rmb']:,.0f}，实际投入 ¥{plan_a['actual_invested_rmb']:,.0f}，闲置零头 ¥{plan_a['idle_cash_rmb']:,.0f}）",
+            f"- **真实可执行息率（含零头现金 {plan_a['idle_cash_rate_pct']:.2f}%）**：`{plan_a['expected_portfolio_yield_pct']:.2f}%`（年息 ¥{plan_a['est_annual_dividend_rmb']:,.0f}；纯实买整手静态息率 `{plan_a['actual_static_yield_pct']:.2f}%` / ¥{plan_a['actual_static_dividend_rmb']:,.0f}；理想目标息率 `{plan_a['target_portfolio_yield_pct']:.2f}%`）",
+            f"- **权益零头归集至红利 ETF**：`¥{plan_a['swept_to_etf_rmb']:,.0f}` ｜ **ETF 穿透大类行业（实买整手口径）**：{risk_a.get('lookthrough_groups', {})}（上限 ≤35%）",
             f"- **硬排除待复核/退出标的**：{', '.join(x['name'] for x in plan_a.get('excluded_review_stocks', [])) or '无'}",
-            "| 代码 | 名称 | 大类行业 | 目标权重 | 目标金额 | 建议整手(100股) | 有效股息率 |",
-            "| --- | --- | --- | ---: | ---: | ---: | ---: |",
+            "| 代码 | 名称 | 大类行业 | 目标权重 | 实买占比 | 建议整手(100股) | 实买金额 | 有效股息率 |",
+            "| --- | --- | --- | ---: | ---: | --- | ---: | ---: |",
         ])
         for h in plan_a.get("holdings", []):
-            lot_txt = f"{h['suggested_lots']}手({h['suggested_shares']}股)" if h["lot_executable"] else "不足1手(合并至ETF)"
+            sw = f"（含归集+{h['swept_lots']}手）" if h.get("swept_lots", 0) > 0 else ""
+            lot_txt = f"{h['suggested_lots']}手({h['suggested_shares']}股){sw}" if h["lot_executable"] else "不足1手(已归集至ETF)"
             lines.append(
-                f"| {h['code']} | {h['name']} | {h['broad_sector']} | {h['weight_pct']:.2f}% | "
-                f"¥{h['amount_rmb']:,.0f} | {lot_txt} | {h['div_yield']:.2f}% |"
+                f"| {h['code']} | {h['name']} | {h['broad_sector']} | {h['weight_pct']:.2f}% | {h['actual_weight_pct']:.2f}% | "
+                f"{lot_txt} | ¥{h['actual_lot_amount_rmb']:,.0f} | {h['div_yield']:.2f}% |"
             )
 
     if bt.get("available"):
         ms = bt["metrics"]["strategy"]
         m100 = bt["metrics"]["v2_100"]
         mret = bt["metrics"]["retail_plan_a"]
+        mar85 = bt["metrics"]["annual_rebal_85"]
+        mbh85 = bt["metrics"]["buy_hold_85"]
         mbh = bt["metrics"]["buy_hold"]
         mar = bt["metrics"]["annual_rebal"]
-        mmc = bt["metrics"]["matched_cash"]
+        metf85 = bt["metrics"].get("dividend_etf_85") or {}
         metf = bt["metrics"].get("dividend_etf") or {}
         m300 = bt["metrics"].get("hs300_tr") or bt["metrics"]["hs300_price"]
         b300_label = "沪深300ETF(510300 含息)" if "hs300_tr" in bt["metrics"] else "沪深300指数(不含息)"
         ts = bt["trading_stats"]
+        rs = bt["retail_plan_a_stats"]
         lines.extend([
             "",
-            f"## 四、V2.0 实盘同源回测（{bt['period']}，覆盖 {len(bt['universe'])} 只期初可交易标的，含 10bp 滑点与税费）",
-            "| 策略 / 基准 | 累计收益 | 年化 CAGR | 最大回撤 | 夏普比率 | 卡玛比率 | 最长未创新高(日) |",
+            f"## 四、V2.0.2 严格因果回测与公平基准对照（{bt['period']}，覆盖 {len(bt['universe'])} 只期初可交易标的，含 10bp 滑点与税费）",
+            "| 策略 / 公平对照基准 | 累计收益 | 年化 CAGR | 最大回撤 | 夏普比率 | 卡玛比率 | 最长未创新高(日) |",
             "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
-            f"| **V2.0 稳健版（85%权益+TrapGuard）** | **{ms['total_return_pct']:+.2f}%** | **{ms['cagr_pct']:.2f}%** | **{ms['max_drawdown_pct']:.2f}%** | **{ms['sharpe_ratio']:.2f}** | **{ms['calmar_ratio']:.2f}** | {ms['underwater_days']} |",
-            f"| V2.0 全权益版（100%权益+TrapGuard） | {m100['total_return_pct']:+.2f}% | {m100['cagr_pct']:.2f}% | {m100['max_drawdown_pct']:.2f}% | {m100['sharpe_ratio']:.2f} | {m100['calmar_ratio']:.2f} | {m100['underwater_days']} |",
-            f"| 12万中小资金方案A（整手+5元佣金） | {mret['total_return_pct']:+.2f}% | {mret['cagr_pct']:.2f}% | {mret['max_drawdown_pct']:.2f}% | {mret['sharpe_ratio']:.2f} | {mret['calmar_ratio']:.2f} | {mret['underwater_days']} |",
-            f"| 同池等权买入持有（含息复投） | {mbh['total_return_pct']:+.2f}% | {mbh['cagr_pct']:.2f}% | {mbh['max_drawdown_pct']:.2f}% | {mbh['sharpe_ratio']:.2f} | {mbh['calmar_ratio']:.2f} | {mbh['underwater_days']} |",
-            f"| 同池年度等权再平衡（基准对照） | {mar['total_return_pct']:+.2f}% | {mar['cagr_pct']:.2f}% | {mar['max_drawdown_pct']:.2f}% | {mar['sharpe_ratio']:.2f} | {mar['calmar_ratio']:.2f} | {mar['underwater_days']} |",
-            f"| 同池逐日匹配现金基准 | {mmc['total_return_pct']:+.2f}% | {mmc['cagr_pct']:.2f}% | {mmc['max_drawdown_pct']:.2f}% | {mmc['sharpe_ratio']:.2f} | {mmc['calmar_ratio']:.2f} | {mmc['underwater_days']} |",
-            f"| 红利ETF (510880 含息持有) | {metf.get('total_return_pct', 0):+.2f}% | {metf.get('cagr_pct', 0):.2f}% | {metf.get('max_drawdown_pct', 0):.2f}% | {metf.get('sharpe_ratio', 0):.2f} | {metf.get('calmar_ratio', 0):.2f} | {metf.get('underwater_days', 0)} |",
+            f"| **V2.0.2 稳健版（85%真现金 + 财年TrapGuard）** | **{ms['total_return_pct']:+.2f}%** | **{ms['cagr_pct']:.2f}%** | **{ms['max_drawdown_pct']:.2f}%** | **{ms['sharpe_ratio']:.2f}** | **{ms['calmar_ratio']:.2f}** | {ms['underwater_days']} |",
+            f"| 同池年度等权再平衡（85%真现金公平对照） | {mar85['total_return_pct']:+.2f}% | {mar85['cagr_pct']:.2f}% | {mar85['max_drawdown_pct']:.2f}% | {mar85['sharpe_ratio']:.2f} | {mar85['calmar_ratio']:.2f} | {mar85['underwater_days']} |",
+            f"| 同池等权买入持有（85%真现金公平对照） | {mbh85['total_return_pct']:+.2f}% | {mbh85['cagr_pct']:.2f}% | {mbh85['max_drawdown_pct']:.2f}% | {mbh85['sharpe_ratio']:.2f} | {mbh85['calmar_ratio']:.2f} | {mbh85['underwater_days']} |",
+            f"| **12万方案A（50%ETF+35%3股+15%真现金+整手归集）** | **{mret['total_return_pct']:+.2f}%** | **{mret['cagr_pct']:.2f}%** | **{mret['max_drawdown_pct']:.2f}%** | **{mret['sharpe_ratio']:.2f}** | **{mret['calmar_ratio']:.2f}** | {mret['underwater_days']} |",
+            f"| V2.0.2 全权益版（100%权益） | {m100['total_return_pct']:+.2f}% | {m100['cagr_pct']:.2f}% | {m100['max_drawdown_pct']:.2f}% | {m100['sharpe_ratio']:.2f} | {m100['calmar_ratio']:.2f} | {m100['underwater_days']} |",
+            f"| 同池年度等权再平衡（100%权益） | {mar['total_return_pct']:+.2f}% | {mar['cagr_pct']:.2f}% | {mar['max_drawdown_pct']:.2f}% | {mar['sharpe_ratio']:.2f} | {mar['calmar_ratio']:.2f} | {mar['underwater_days']} |",
+            f"| 同池等权买入持有（100%权益） | {mbh['total_return_pct']:+.2f}% | {mbh['cagr_pct']:.2f}% | {mbh['max_drawdown_pct']:.2f}% | {mbh['sharpe_ratio']:.2f} | {mbh['calmar_ratio']:.2f} | {mbh['underwater_days']} |",
+            f"| 红利ETF 510880（85%真现金 / 100%含息） | {metf85.get('total_return_pct', 0):+.2f}% | {metf85.get('cagr_pct', 0):.2f}% / {metf.get('cagr_pct', 0):.2f}% | {metf85.get('max_drawdown_pct', 0):.2f}% | {metf85.get('sharpe_ratio', 0):.2f} | {metf85.get('calmar_ratio', 0):.2f} | {metf85.get('underwater_days', 0)} |",
             f"| {b300_label} | {m300['total_return_pct']:+.2f}% | {m300['cagr_pct']:.2f}% | {m300['max_drawdown_pct']:.2f}% | {m300['sharpe_ratio']:.2f} | {m300['calmar_ratio']:.2f} | {m300['underwater_days']} |",
             "",
-            f"- TrapGuard 历史触发硬退出 `{ts['trap_exit_count']}` 次；年化换手 `{ts['annual_turnover_x']}x`；累计净股息 `¥{ts['total_net_dividend_rmb']:,.0f}`，已扣 FIFO 红利税 `¥{ts['total_div_tax_paid_rmb']:,.0f}`，总佣金印花税 `¥{ts['total_fees_paid_rmb']:,.0f}`。",
+            f"- 稳健版审计指标：实测平均现金 `{ts['avg_cash_pct']}%` ｜ 最高穿透行业 `{ts['max_lt_sector_pct']}%` ｜ TrapGuard 硬退出 `{ts['trap_exit_count']}` 次 ｜ 年化换手 `{ts['annual_turnover_x']}x` ｜ 减超配/轮出红利税 `¥{ts['trim_div_tax_paid_rmb']:,.0f}`（总红利税 `¥{ts['total_div_tax_paid_rmb']:,.0f}`，总佣金印花税 `¥{ts['total_fees_paid_rmb']:,.0f}`）。",
+            f"- 12万方案A审计指标：实测平均现金 `{rs['avg_cash_pct']}%` ｜ 最大/期末持股数 `{rs['max_stocks_held']}/{rs['final_stocks_held']}` 只 ｜ 9年总佣金印花税 `¥{rs['total_fees_paid_rmb']:,.0f}` ｜ 9年红利税 `¥{rs['total_div_tax_paid_rmb']:,.0f}`。",
             f"- {bt['method']}",
         ])
 

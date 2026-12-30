@@ -1,17 +1,16 @@
 """
-V2.0 三级分红安全门禁、因果 TrapGuard 退出阀与 ETF 穿透风险监控
+V2.0.2 三级分红安全门禁、财年因果 TrapGuard 退出阀与双 ETF 穿透风险监控
 
-状态定义（页面、配置器与回测 100% 统一）：
+状态定义（页面、配置器与回测共享财年常规派息与滞后年线逻辑）：
   - ELIGIBLE     ：通过全部安全体检，进入目标权重与宽带再平衡池；
-  - PAUSE_REVIEW ：触发单项风险警报，暂停新增买入，目标配置权重归零（已有持仓复核公告）；
-  - TRAP_EXIT    ：触发因果价值陷阱硬退出阀（大幅削减派息或利润连续深跌/亏损 且 跌破 250 日年线），
-                   触发硬性退出信号，杜绝「卖赢家补陷阱」造成永久本金损失。
+  - PAUSE_REVIEW ：触发单项风险警报，暂停新增买入，目标配置权重归零（已有持仓仅满 1 年免税批优先轮出）；
+  - TRAP_EXIT    ：触发因果价值陷阱硬退出阀（完整财年常规派息同比大降 >25%、超过 540 天停派，
+                   或实盘财报利润连降深跌 >25%/亏损 且 连续 5 个交易日收盘低于 SMA250 × 0.97），
+                   无视红利税硬性退出。
 
-修复旧版三大工程缺陷：
-  1. 中债收益率允许 T-1 / 跨周末滞后（<= 4 个自然日），根治 15:30 抓取锁死全池的炸弹；
-  2. 动态按最新已完整派息财年对比，消除 09-01 硬切点带来的半年盲区；
-  3. 对常规 DPS 同比变化引入 5% 汇率/小数容忍带，避免港币分红央企（中海油/中移动）被误杀；
-  4. 组合风险分析同时输出直接行业分布与穿透 510880 后的真实大类行业分布，以及危机日相关性压力诊断。
+透明区分两层校验边界：
+  1. dividend_trend_gate（财年常规派息 + 停派 + 滞后 250 日年线）：实盘与历史回测 100% 一致；
+  2. financial_overlay（最新财报扣非利润连降、连续负 FCF、同财年 >100% 透支派息）：实盘前瞻安全叠加层。
 """
 
 from __future__ import annotations
@@ -26,7 +25,7 @@ from config.stock_pool import ETF_SECTOR_LOOKTHROUGH, STOCK_POOL_MAP, STRATEGY_C
 
 
 def _extract_fy_regular_dps(div_df: Optional[pd.DataFrame], market_day: str) -> Dict[int, float]:
-    """按最新股本折算截至 market_day 已除息的各完整财年（含 12-31 年报）每股现金分红。"""
+    """按最新股本折算截至 market_day 已除息的各完整财年（含 12-31 年报、剔除特别分红）每股常规现金分红。"""
     if div_df is None or div_df.empty:
         return {}
     ddf = div_df[div_df["ex_date"].astype(str).str[:10] <= market_day].sort_values("ex_date", ascending=False)
@@ -37,6 +36,9 @@ def _extract_fy_regular_dps(div_df: Optional[pd.DataFrame], market_day: str) -> 
         sr = getattr(r, "split_ratio", 1.0)
         if pd.notna(sr) and float(sr) > 1.0:
             split *= float(sr)
+        prof = str(getattr(r, "plan_profile", "") or "")
+        if ("特别" in prof) or ("特殊" in prof):
+            continue
         rd = str(getattr(r, "report_date", "") or "")
         dps = float(getattr(r, "dps", 0.0) or 0.0)
         if len(rd) >= 4 and rd[:4].isdigit() and dps > 0:
@@ -60,7 +62,7 @@ def review_asset(
     bond_day: str,
     trend_vol: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """对单只权益标的执行 V2.0 分红安全门禁与 TrapGuard 判定。"""
+    """对单只权益标的执行 V2.0.2 分红安全门禁与滞后确认带 TrapGuard 判定。"""
     def _last(frame: Optional[pd.DataFrame]) -> Optional[str]:
         return str(frame["date"].iloc[-1])[:10] if frame is not None and len(frame) else None
 
@@ -79,6 +81,7 @@ def review_asset(
     flags: List[str] = []
     info_notes: List[str] = []
     trap_reasons: List[str] = []
+    financial_overlay_flags: List[str] = []
 
     # 1. 数据完整性、盘中实时报价领先容错与温和国债时差容错
     if any(dates[k] != market_day for k in ("daily", "raw", "weekly")):
@@ -106,101 +109,139 @@ def review_asset(
         flags.append("分红显著高于近3–5年中位数（已连续平滑封顶），请核对特别分红公告")
 
     below_sma250 = bool(trend_vol.get("below_sma250"))
+    # 使用非对称滞后确认带（连续 5 日低于 SMA250×0.97），消除 1% 临界日抖动
+    below_confirmed = bool(
+        trend_vol["below_sma250_confirmed"]
+        if "below_sma250_confirmed" in trend_vol
+        else below_sma250
+    )
 
     if asset.asset_type != "stock":
         status = "PAUSE_REVIEW" if flags else "ELIGIBLE"
         return {
             "status": status,
             "status_label": "暂停新增，待复核" if status == "PAUSE_REVIEW" else "可配置·核心底仓",
+            "dividend_trend_status": status,
+            "financial_overlay_flags": [],
             "dates": dates,
             "flags": flags,
             "info_notes": info_notes,
             "trap_reasons": [],
             "below_sma250": below_sma250,
+            "below_sma250_confirmed": below_confirmed,
             "review_exit": False,
         }
 
-    # 2. 个股基本面与完整财年派息体检
-    years = sorted((financials.get("annual") or []), key=lambda r: r["report_date"], reverse=True)
+    # 2. 个股完整财年常规派息与停派体检（与回测 policy.py 100% 同口径）
     fy_dps = _extract_fy_regular_dps(div, market_day)
-    if not years or not fy_dps:
-        flags.append("缺少完整年报或历史除息记录")
+    stale_div = False
+    if div is not None and not div.empty and market_day:
+        past_ex = div[div["ex_date"].astype(str).str[:10] <= market_day]
+        if not past_ex.empty:
+            last_ex = str(past_ex["ex_date"].max())[:10]
+            if (pd.Timestamp(market_day) - pd.Timestamp(last_ex)).days > STRATEGY_CONFIG["dividend_stale_days"]:
+                stale_div = True
+
+    years = sorted((financials.get("annual") or []), key=lambda r: r["report_date"], reverse=True)
+    if not fy_dps:
+        flags.append("缺少历史完整财年除息记录")
         return {
             "status": "PAUSE_REVIEW",
             "status_label": "暂停新增，待复核",
+            "dividend_trend_status": "PAUSE_REVIEW",
+            "financial_overlay_flags": [],
             "dates": dates,
             "flags": flags,
             "info_notes": info_notes,
             "trap_reasons": [],
             "below_sma250": below_sma250,
+            "below_sma250_confirmed": below_confirmed,
             "review_exit": False,
         }
 
-    rows_by_year = {int(r["report_date"][:4]): r for r in years if str(r.get("report_date", ""))[:4].isdigit()}
-    common_years = sorted(set(rows_by_year.keys()) & set(fy_dps.keys()), reverse=True)
-    if not common_years:
-        year = max(fy_dps.keys())
-        flags.append(f"财年 {year} 年报与分红尚未完整匹配")
-        return {
-            "status": "PAUSE_REVIEW",
-            "status_label": "暂停新增，待复核",
-            "dates": dates,
-            "flags": flags,
-            "info_notes": info_notes,
-            "trap_reasons": [],
-            "below_sma250": below_sma250,
-            "review_exit": False,
-        }
-
-    year = common_years[0]
+    fy_sorted = sorted(fy_dps.keys(), reverse=True)
+    year = fy_sorted[0]
     dps_now = fy_dps.get(year)
-    dps_prev = fy_dps.get(year - 1)
+    dps_prev = fy_dps.get(year - 1) if (year - 1) in fy_dps else (fy_dps.get(fy_sorted[1]) if len(fy_sorted) >= 2 else None)
     dps_yoy_pct = round(((dps_now / dps_prev) - 1.0) * 100.0, 2) if (dps_now is not None and dps_prev and dps_prev > 0) else None
 
     cut_tol = STRATEGY_CONFIG["dps_cut_review_pct"]
     trap_cut = STRATEGY_CONFIG["trap_exit_dps_cut_pct"]
     trap_prof = STRATEGY_CONFIG["trap_exit_profit_drop_pct"]
 
-    if dps_yoy_pct is not None:
+    div_severe = False
+    div_mild = False
+    if stale_div:
+        flags.append(f"超过 {STRATEGY_CONFIG['dividend_stale_days']} 天未现金分红（疑似停派）")
+        trap_reasons.append("长期停派(>540天)")
+        div_severe = True
+        div_mild = True
+    elif dps_yoy_pct is not None:
         if dps_yoy_pct < -trap_cut:
             flags.append(f"FY{year} 每股常规分红同比大降 {dps_yoy_pct:.1f}%（超 {trap_cut:.0f}% 警戒线）")
             trap_reasons.append(f"常规派息同比大降 {dps_yoy_pct:.1f}%")
+            div_severe = True
+            div_mild = True
         elif dps_yoy_pct < -cut_tol:
-            flags.append(f"FY{year} 每股分红同比下降 {dps_yoy_pct:.1f}%（超 {cut_tol:.0f}% 容忍带）")
+            flags.append(f"FY{year} 每股常规分红同比下降 {dps_yoy_pct:.1f}%（超 {cut_tol:.0f}% 容忍带）")
+            div_mild = True
 
-    # 盈利体检：优先使用扣非归母净利润（存在时），否则回退归母净利润
-    def _profit(y: int) -> Optional[float]:
-        rec = rows_by_year.get(y) or {}
-        val = rec.get("deduct_net_profit_yi")
-        return val if val is not None else rec.get("net_profit_yi")
+    div_trend_status = "TRAP_EXIT" if (div_severe and below_confirmed) else ("PAUSE_REVIEW" if div_mild else "ELIGIBLE")
 
-    p0, p1, p2 = _profit(year), _profit(year - 1), _profit(year - 2)
-    profit_decline_2y = all(x is not None for x in (p0, p1, p2)) and (p0 < p1 < p2)
-    profit_2y_drop_pct = round(((p0 / p2) - 1.0) * 100.0, 2) if (p0 is not None and p2 is not None and p2 > 0) else None
+    # 3. 实盘财报前瞻安全叠加层（扣非净利润、连续负FCF、透支派息）
+    rows_by_year = {int(r["report_date"][:4]): r for r in years if str(r.get("report_date", ""))[:4].isdigit()}
+    profit_2y_drop_pct = None
+    if not rows_by_year:
+        msg = "缺少年度财务质量数据"
+        flags.append(msg)
+        financial_overlay_flags.append(msg)
+    else:
+        fin_yr = year if year in rows_by_year else max(rows_by_year.keys())
 
-    if p0 is not None and p0 <= 0:
-        flags.append(f"FY{year} 净利润为负或零（{p0} 亿）")
-        trap_reasons.append("年度净利润非正")
-    elif profit_decline_2y:
-        drop_txt = f"（两年累计 {profit_2y_drop_pct:.1f}%）" if profit_2y_drop_pct is not None else ""
-        flags.append(f"净利润连续两年下滑{drop_txt}，核查周期拐点与护城河")
-        if profit_2y_drop_pct is not None and profit_2y_drop_pct < -trap_prof:
-            trap_reasons.append(f"利润连续两年深跌 {profit_2y_drop_pct:.1f}%")
+        def _profit(y: int) -> Optional[float]:
+            rec = rows_by_year.get(y) or {}
+            val = rec.get("deduct_net_profit_yi")
+            return val if val is not None else rec.get("net_profit_yi")
 
-    # 行业差异化现金流/资本安全提示
+        p0, p1, p2 = _profit(fin_yr), _profit(fin_yr - 1), _profit(fin_yr - 2)
+        profit_decline_2y = all(x is not None for x in (p0, p1, p2)) and (p0 < p1 < p2)
+        profit_2y_drop_pct = round(((p0 / p2) - 1.0) * 100.0, 2) if (p0 is not None and p2 is not None and p2 > 0) else None
+
+        if p0 is not None and p0 <= 0:
+            msg = f"FY{fin_yr} 净利润为负或零（{p0} 亿）"
+            flags.append(msg)
+            financial_overlay_flags.append(msg)
+            trap_reasons.append("年度净利润非正")
+        elif profit_decline_2y:
+            drop_txt = f"（两年累计 {profit_2y_drop_pct:.1f}%）" if profit_2y_drop_pct is not None else ""
+            msg = f"净利润连续两年下滑{drop_txt}，核查周期拐点与护城河"
+            flags.append(msg)
+            financial_overlay_flags.append(msg)
+            if profit_2y_drop_pct is not None and profit_2y_drop_pct < -trap_prof:
+                trap_reasons.append(f"利润连续两年深跌 {profit_2y_drop_pct:.1f}%")
+
+        if not asset.is_financial:
+            flows = [(rows_by_year.get(y) or {}).get("fcf_yi") for y in (fin_yr, fin_yr - 1)]
+            if all(x is not None and x < 0 for x in flows):
+                msg = f"FY{fin_yr-1}–FY{fin_yr} 连续两年自由现金流为负，核查资本开支与有息负债"
+                flags.append(msg)
+                financial_overlay_flags.append(msg)
+
     capital_note = None
     if asset.is_financial:
         capital_note = "金融股禁用工业FCF；请每半年核查核心一级资本充足率(CET1)、不良率、拨备覆盖率或险企综合偿付能力。"
-    else:
-        flows = [(rows_by_year.get(y) or {}).get("fcf_yi") for y in (year, year - 1)]
-        if all(x is not None and x < 0 for x in flows):
-            flags.append(f"FY{year-1}–FY{year} 连续两年自由现金流为负，核查资本开支与有息负债")
+    elif fund.get("over_payout_flag"):
         pr = fund.get("payout_ratio_pct")
-        if pr is not None and pr > 98.0:
-            info_notes.append(f"当前派息率约 {pr:.1f}%（偏高，需核对账面净现金是否支撑）")
+        msg = f"同财年常规派息率达 {pr:.1f}%（>100% 透支派息，已按 EPS×90% 封顶有效股息），需核查净现金覆盖"
+        flags.append(msg)
+        financial_overlay_flags.append(msg)
+    else:
+        pr = fund.get("payout_ratio_pct")
+        if pr is not None and pr > 90.0:
+            info_notes.append(f"同财年派息率约 {pr:.1f}%（偏高，需核对账面净现金是否支撑）")
 
-    # V2.0 因果 TrapGuard 硬退出阀：严重基本面/派息恶化 + 收盘价跌破 250 日年线
-    trigger_trap_exit = bool(trap_reasons and below_sma250)
+    # V2.0.2 滞后确认带 TrapGuard 硬退出阀：严重基本面/派息恶化 + 连续 5 日收盘低于 SMA250×0.97
+    trigger_trap_exit = bool(trap_reasons and below_confirmed)
     if trigger_trap_exit:
         status = "TRAP_EXIT"
         status_label = "退出阀触发（TrapGuard）"
@@ -214,6 +255,8 @@ def review_asset(
     return {
         "status": status,
         "status_label": status_label,
+        "dividend_trend_status": div_trend_status,
+        "financial_overlay_flags": financial_overlay_flags,
         "dates": dates,
         "fiscal_year": year,
         "dps": dps_now,
@@ -221,6 +264,7 @@ def review_asset(
         "dps_yoy_pct": dps_yoy_pct,
         "profit_2y_drop_pct": profit_2y_drop_pct,
         "below_sma250": below_sma250,
+        "below_sma250_confirmed": below_confirmed,
         "flags": flags,
         "info_notes": info_notes,
         "trap_reasons": trap_reasons,
@@ -229,12 +273,14 @@ def review_asset(
     }
 
 
-def compute_lookthrough_sectors(holdings: List[Dict[str, Any]]) -> Dict[str, float]:
-    """将红利 ETF（510880）穿透至大类行业，与个股直接暴露相加，输出真实大类行业权重(%)。"""
+def compute_lookthrough_sectors(holdings: List[Dict[str, Any]], weight_key: str = "weight_pct") -> Dict[str, float]:
+    """将双底仓红利 ETF（510880 / 515450）穿透至大类行业，与个股直接暴露相加，输出真实大类行业权重(%)。"""
     sectors: Dict[str, float] = defaultdict(float)
     for h in holdings:
         code = h["code"]
-        w = float(h["weight_pct"])
+        w = float(h.get(weight_key) or 0.0)
+        if w <= 0:
+            continue
         if code in ETF_SECTOR_LOOKTHROUGH:
             for sec, ratio in ETF_SECTOR_LOOKTHROUGH[code].items():
                 sectors[sec] += w * ratio
@@ -251,7 +297,7 @@ def portfolio_risk(
     klines_pos: Dict[str, pd.DataFrame],
     backtest_universe: Optional[List[str]] = None,
 ) -> None:
-    """计算组合直接/穿透大类行业分布、有效集中度、常态与危机日（沪深300最差5%）尾部风险。"""
+    """计算组合直接/穿透大类行业分布（含目标权重与真实整手权重）、有效集中度与危机日相关性压力诊断。"""
     eq_codes = [a["asset"]["code"] for a in assets if not a["fundamental"].get("is_bond_cash")]
     ret_map = {}
     for c in eq_codes:
@@ -264,37 +310,44 @@ def portfolio_risk(
 
     for plan in plans.values():
         holdings = plan["holdings"]
-        weights = {h["code"]: float(h["weight_pct"]) for h in holdings}
+        weights = {h["code"]: float(h.get("actual_weight_pct", h["weight_pct"])) for h in holdings}
         direct_groups: Dict[str, float] = defaultdict(float)
         for h in holdings:
             spec = STOCK_POOL_MAP.get(h["code"])
             bsec = spec.broad_sector if spec else h.get("sector", "其他")
-            direct_groups[bsec] += float(h["weight_pct"])
+            direct_groups[bsec] += float(h.get("actual_weight_pct", h["weight_pct"]))
 
-        lookthrough = compute_lookthrough_sectors(holdings)
-        max_lt_sec, max_lt_pct = (max(lookthrough.items(), key=lambda kv: kv[1]) if lookthrough else ("--", 0.0))
-        eq_only_lt = {k: v for k, v in lookthrough.items() if k != "现金债基"}
+        target_lookthrough = compute_lookthrough_sectors(holdings, weight_key="weight_pct")
+        actual_lookthrough = compute_lookthrough_sectors(holdings, weight_key="actual_weight_pct")
+        idle_pct = float(plan.get("idle_cash_pct") or 0.0)
+        if idle_pct >= 0.05:
+            actual_lookthrough["现金债基"] = round(actual_lookthrough.get("现金债基", 0.0) + idle_pct, 2)
+            actual_lookthrough = {k: v for k, v in sorted(actual_lookthrough.items(), key=lambda kv: -kv[1])}
+
+        eq_only_lt = {k: v for k, v in actual_lookthrough.items() if k != "现金债基"}
         max_eq_sec, max_eq_pct = (max(eq_only_lt.items(), key=lambda kv: kv[1]) if eq_only_lt else ("--", 0.0))
 
+        w_sq = sum(w * w for w in weights.values()) + (idle_pct * idle_pct)
         risk: Dict[str, Any] = {
             "direct_groups": {k: round(v, 2) for k, v in sorted(direct_groups.items(), key=lambda kv: -kv[1])},
-            "lookthrough_groups": lookthrough,
+            "target_lookthrough_groups": target_lookthrough,
+            "lookthrough_groups": actual_lookthrough,
             "max_equity_sector": max_eq_sec,
             "max_equity_sector_pct": round(max_eq_pct, 2),
             "sector_cap_breached": bool(max_eq_pct > STRATEGY_CONFIG["max_lookthrough_sector_weight"] * 100.0 + 0.5),
-            "effective_names": round(10000.0 / sum(w * w for w in weights.values()), 2) if weights else None,
+            "effective_names": round(10000.0 / w_sq, 2) if w_sq > 0 else None,
             "backtest_overlap_pct": (
                 round(sum(weights.get(c, 0.0) for c in backtest_universe), 2) if backtest_universe else None
             ),
         }
 
-        selected = [c for c in eq_codes if c in weights and c in returns.columns]
+        selected = [c for c in eq_codes if c in weights and weights[c] > 0 and c in returns.columns]
         coverage = sum(weights[c] for c in selected)
         risk["covered_pct"] = round(coverage, 2)
 
         for window in (60, 250):
             r = returns[selected].tail(window).dropna() if len(selected) >= 2 else pd.DataFrame()
-            if len(r) < int(window * 0.8):
+            if len(r) < int(window * 0.8) or coverage <= 0:
                 continue
             w = np.array([weights[c] / coverage for c in selected])
             corr = r.corr().to_numpy()
@@ -304,7 +357,6 @@ def portfolio_risk(
                 risk["worst_day_pct"] = round(float(pnl.min() * 100.0), 2)
                 risk["es95_pct"] = round(float(pnl[pnl <= np.quantile(pnl, 0.05)].mean() * 100.0), 2)
 
-        # 危机相关性压力诊断（近 3 年沪深300最差5%暴跌日）
         if hs300_ret is not None and len(selected) >= 2:
             sub = returns[selected].join(hs300_ret.rename("hs300"), how="inner").tail(750).dropna()
             if len(sub) >= 120:

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
@@ -16,12 +17,13 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from build_dashboard import build_dashboard, pack_report_for_ui
+from build_dashboard import pack_report_for_ui
 from config.stock_pool import STRATEGY_CONFIG
 from engine.tax_and_position import compute_fifo_tax_impact, simulate_dividend_freedom
 from pipeline import OUTPUT_DIR, run_full_pipeline
 
-app = FastAPI(title="红利防御仓 V2.0 API", version="2.0.0")
+app = FastAPI(title="红利防御仓 V2.0.2 API", version=STRATEGY_CONFIG["version"])
+_REFRESH_LOCK = threading.Lock()
 
 
 def _load_or_run_report() -> dict:
@@ -34,7 +36,7 @@ def _load_or_run_report() -> dict:
 
 @app.get("/api/health")
 def health() -> JSONResponse:
-    return JSONResponse(content={"status": "ok", "version": "2.0", "live_refresh": True})
+    return JSONResponse(content={"status": "ok", "version": STRATEGY_CONFIG["version"], "live_refresh": True})
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -60,9 +62,13 @@ def get_viewpoint() -> JSONResponse:
 
 @app.post("/api/refresh")
 def refresh_report(capital: float = Query(STRATEGY_CONFIG["default_portfolio_capital_rmb"], gt=0)) -> JSONResponse:
-    report = run_full_pipeline(force_refresh=True, total_capital=capital, run_backtest=True)
-    build_dashboard(report=report)
-    return JSONResponse(content=pack_report_for_ui(report))
+    if not _REFRESH_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="数据刷新正在进行中，请稍后再试")
+    try:
+        report = run_full_pipeline(force_refresh=True, total_capital=capital, run_backtest=True)
+        return JSONResponse(content=pack_report_for_ui(report))
+    finally:
+        _REFRESH_LOCK.release()
 
 
 @app.get("/api/stock/{code}")

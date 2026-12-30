@@ -208,9 +208,9 @@ def build_daily_briefing(
     gate_pts = []
     if trap_rows:
         for r in trap_rows:
-            gate_pts.append(f"【TrapGuard 硬退出】{r['name']}({r['code']})：{'；'.join(r['trap_reasons'])}，且现价低于 250 日年线（{r['dist_sma250_pct']:+.1f}%）。目标权重已归零，持仓应执行退出。")
+            gate_pts.append(f"【TrapGuard 硬退出】{r['name']}({r['code']})：{'；'.join(r['trap_reasons'])}，且连续 5 日收盘低于 SMA250×0.97（{r['dist_sma250_pct']:+.1f}%）。目标权重已归零，应无视持股期限执行退出。")
     else:
-        gate_pts.append("当前全池无标的触发 TrapGuard 硬退出阀（大幅削息/盈利深跌 + 破 250 日年线）。")
+        gate_pts.append("当前全池无标的触发 TrapGuard 硬退出阀（完整财年常规派息大降>25%/停派/利润深跌 + 连续5日破 SMA250×0.97）。")
     for r in pause_rows:
         gate_pts.append(f"【暂停新增】{r['name']}({r['code']})：{'；'.join(r['review_flags'])}。目标新增权重强制归零。")
     for u in upcoming_alerts:
@@ -226,11 +226,11 @@ def build_daily_briefing(
     vp_alloc = {
         "id": "allocation",
         "title": "50% 红利防御仓配置与穿透风控",
-        "stance": f"方案 A 静态股息率 {plan_a.get('expected_portfolio_yield_pct', 0):.2f}% · 最高单行业穿透 {risk_a.get('max_equity_sector_pct', 0):.1f}%",
+        "stance": f"方案 A 实操息率 {plan_a.get('expected_portfolio_yield_pct', 0):.2f}% · 最高行业穿透 {risk_a.get('max_equity_sector_pct', 0):.1f}%",
         "points": [
-            f"本系统仅承接总资产的 50% 红利防御仓；中小资金优先使用方案 A（60% 红利ETF 510880 + 25% 精选跨行业个股 + 15% 现金债基），确保 100 股整手可执行。",
-            f"穿透 510880 后的大类行业暴露：{lt_str or '--'}（上限红线 35%）。",
-            "新增资金与分红优先投向当前低配且状态为「可配置」的标的，避免无谓卖出触发 FIFO 补税与印花税。",
+            f"本系统仅承接总资产的 50% 红利防御仓；12万级优先使用方案 A（50% 双红利ETF 510880+515450 + 35% 精选3只跨行业核心股 + 15% 现金债基），实际投入 ¥{plan_a.get('actual_invested_rmb', 0):,.0f}（零头现金 ¥{plan_a.get('idle_cash_rmb', 0):,.0f}，纯整手年息 ¥{plan_a.get('actual_static_dividend_rmb', 0):,.0f}）。",
+            f"穿透 510880 与 515450 后的真实整手大类行业暴露：{lt_str or '--'}（同步水填充硬控上限 ≤35%）。",
+            "非陷阱落选股与超配宽带减仓均优先仅卖满 1 年免税批次（未满 1 年批次保留并占用权益/行业额度）；新增储蓄与股息直接补低配。",
         ],
     }
 
@@ -267,7 +267,7 @@ def write_daily_viewpoint_markdown(report: Dict[str, Any], path: Path) -> None:
     if not dv:
         return
     lines = [
-        f"# 红利防御仓 V2.0 · 每日体检与配置观点（{dv['as_of_date']}）",
+        f"# 红利防御仓 V{report.get('version', '2.0.2')} · 每日体检与配置观点（{dv['as_of_date']}）",
         "",
         f"> **定位**：50% 红利防御仓 ｜ **10Y 国债**：`{dv['cgb_10y']:.4f}%` ｜ **全池有效均息**：`{dv['avg_pool_div_yield']:.2f}%` ｜ **有效利差**：**`+{dv['avg_pool_spread']:.2f}%`**",
         "",

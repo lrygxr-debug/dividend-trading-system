@@ -174,11 +174,12 @@ def compute_historical_dividend_yield_series(
             base = fy_total[y_star]
             next_y = y_star + 1
             if next_y in fy_total:
-                # 仅当上一完整财年也存在同报告期中报/季报时，才做同口径滚动替换；
-                # 首次新增中期分红绝不叠加到上一年 100% 年报之上，根治 +49% 幽灵双算！
+                # 仅当上一完整财年也存在同报告期中报/季报时，才按同口径滚动替换全部重合槽位；
+                # 首次新增中期/季度分红绝不叠加到上一年 100% 年报之上，根治 +49% 幽灵双算！
                 next_slots = fy_slots[next_y]
-                if "06-30" in next_slots and "06-30" in fy_slots[y_star]:
-                    cand = base - fy_slots[y_star]["06-30"] + next_slots["06-30"]
+                overlap_slots = [sl for sl in ("03-31", "06-30", "09-30") if sl in next_slots and sl in fy_slots[y_star]]
+                if overlap_slots:
+                    cand = base + sum(next_slots[sl] - fy_slots[y_star][sl] for sl in overlap_slots)
                 else:
                     cand = max(base, fy_total[next_y])
             else:
@@ -188,17 +189,18 @@ def compute_historical_dividend_yield_series(
             cand = fy_total[y_star]
 
         # 平滑特别分红封顶：区分「正常稳健分红增长(如美的+20%/年)」与「一次性特别分红异动(如达仁堂+274%同比)」
-        # 仅当显式标注"特别"或单年跳涨超前一年 >80%（或超近3-5年最大值 1.65 倍）时，才触发连续平滑封顶！
+        # 仅当显式标注"特别"（含 y_star 或 next_y）或单年跳涨超前一年 >80%（或超近3-5年最大值 1.65 倍）时，才触发连续平滑封顶！
         hist_years = sorted(y for y in fy_has_annual if y < y_star)[-5:]
         hist_vals = [fy_total[y] for y in hist_years if fy_total[y] > 0]
         raw_dps_out[i] = cand
+        has_spec_tag = fy_has_special_tag.get(y_star, False) or fy_has_special_tag.get(y_star + 1, False)
         if len(hist_vals) >= 2:
             prev_val = hist_vals[-1]
             med = float(np.median(hist_vals))
             recent_max = float(max(hist_vals[-3:]))
             is_jump = (prev_val > 0 and cand > prev_val * 1.80) or (recent_max > 0 and cand > recent_max * 1.65)
             cap = max(med * med_mult, prev_val * 1.25)
-            if is_jump or fy_has_special_tag.get(y_star, False):
+            if is_jump or has_spec_tag:
                 eff_dps_out[i] = min(cand, cap)
                 special_out[i] = cand > cap * 1.001
             else:
@@ -388,16 +390,38 @@ def analyze_fundamental_and_spread(
     latest_fin = (fin_data or {}).get("latest") or {}
     recent_5y_fins = annual_fins[:5]
 
-    # 若个股最近完整年报有扣非/归母 EPS 且当年派息率 > 100% 伴随异常高息，以常规 EPS × payout_cap 再核验
+    # 复权完整财年 DPS（提前提取，确保派息率严格同财年、同送转股本口径匹配！）
+    fy_dps_map = _extract_completed_fy_dps(past_div_df, ref_date)
     latest_ann = recent_5y_fins[0] if recent_5y_fins else {}
-    latest_eps = latest_ann.get("eps")
+    fin_by_yr = {
+        int(str(r["report_date"])[:4]): r
+        for r in recent_5y_fins
+        if str(r.get("report_date", ""))[:4].isdigit()
+    }
     payout_ratio_pct = None
-    if not is_etf and latest_eps is not None and latest_eps > 0 and cur_raw_dps > 0:
-        payout_ratio_pct = round((cur_raw_dps / float(latest_eps)) * 100.0, 1)
-        if special_spike:
-            eps_cap = float(latest_eps) * STRATEGY_CONFIG["special_dividend_payout_cap"]
-            if eps_cap > 0 and cur_eff_dps > eps_cap:
-                cur_eff_dps = eps_cap
+    over_payout_flag = False
+    if not is_etf:
+        common_py = sorted(set(fin_by_yr.keys()) & set(fy_dps_map.keys()), reverse=True)
+        matched_yr = common_py[0] if common_py else None
+        matched_eps = fin_by_yr[matched_yr].get("eps") if matched_yr is not None else latest_ann.get("eps")
+        if matched_eps is not None and float(matched_eps) > 0:
+            # 将该财年 EPS 按该财年报告日之后的送转折算至最新股本口径
+            adj_factor = 1.0
+            if matched_yr is not None and past_div_df is not None and not past_div_df.empty:
+                after_fy = past_div_df[past_div_df["ex_date"].astype(str).str[:10] > f"{matched_yr}-12-31"]
+                for sr_v in pd.to_numeric(after_fy.get("split_ratio", 1.0), errors="coerce").fillna(1.0):
+                    if float(sr_v) > 1.0001:
+                        adj_factor *= float(sr_v)
+            adj_eps = float(matched_eps) / adj_factor
+            ref_dps = fy_dps_map[matched_yr] if matched_yr is not None else cur_raw_dps
+            if adj_eps > 0 and ref_dps > 0:
+                payout_ratio_pct = round((ref_dps / adj_eps) * 100.0, 1)
+                if payout_ratio_pct > STRATEGY_CONFIG["over_payout_review_pct"]:
+                    over_payout_flag = True
+                if special_spike or over_payout_flag:
+                    eps_cap = adj_eps * STRATEGY_CONFIG["special_dividend_payout_cap"]
+                    if eps_cap > 0 and cur_eff_dps > eps_cap:
+                        cur_eff_dps = eps_cap
 
     live_p = float(quote.get("price")) if quote.get("price") not in (None, 0) else (float(s10["close"].iloc[-1]) if not s10.empty else 0.0)
     cur_raw_dy = (cur_raw_dps / live_p) * 100.0 if live_p > 0 else 0.0
@@ -429,7 +453,6 @@ def analyze_fundamental_and_spread(
                 y -= 1
 
     # 复权完整财年 DPS 3 年复合增长率（衡量真实派息成长，而非股价波动！）
-    fy_dps_map = _extract_completed_fy_dps(past_div_df, ref_date)
     dps_3y_cagr_pct = None
     dps_cut_count_5y = 0
     if len(fy_dps_map) >= 2:
@@ -545,6 +568,7 @@ def analyze_fundamental_and_spread(
         "dps_3y_cagr_pct": dps_3y_cagr_pct,
         "dps_cut_count_5y": dps_cut_count_5y,
         "payout_ratio_pct": payout_ratio_pct,
+        "over_payout_flag": over_payout_flag,
         "special_dividend_spike": special_spike,
         "upcoming_dividends": upcoming_divs,
         "annual_breakdown": annual_breakdown,

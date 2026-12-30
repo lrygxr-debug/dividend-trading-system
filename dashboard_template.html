@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="红利防御仓 V2.0：50% 红利防御仓极简系统——可持续股债利差、分红安全门禁、TrapGuard 退出阀、ETF穿透配置、同源回测与随机蒙特卡洛规划。" />
-  <title>红利防御仓 · V2.0</title>
+  <meta name="description" content="红利防御仓 V2.0.2：50% 红利防御仓极简系统——双红利ETF底仓、同步水填充穿透风控、财年因果TrapGuard、整手归集下单与公平同源回测。" />
+  <title>红利防御仓 · V2.0.2</title>
   <style>
     :root, [data-theme="light"] {
       --bg: #f6f7f9;
@@ -144,7 +144,7 @@
       <div class="brand">
         <span class="brand-dot"></span>
         <h1>红利防御仓</h1>
-        <span class="badge-ver">V2.0 · 50%防御仓</span>
+        <span class="badge-ver">V2.0.2 · 50%防御仓</span>
         <span id="hdr-date" class="badge-date num">--</span>
       </div>
       <nav class="tabs" id="tab-bar">
@@ -186,7 +186,7 @@
             </div>
             <div class="row-between">
               <div class="pills" id="status-filters">
-                <button class="pill-btn" data-filter="all_eq" data-active="true">全部权益 19</button>
+                <button class="pill-btn" data-filter="all_eq" data-active="true">全部权益 <span id="eq-cnt">--</span></button>
                 <button class="pill-btn" data-filter="eligible">可配置</button>
                 <button class="pill-btn" data-filter="met_target">利差达标</button>
                 <button class="pill-btn" data-filter="pause">暂停新增</button>
@@ -250,7 +250,7 @@
           <div id="plan-kpis" class="row-between" style="font-size:13px;"></div>
           <div class="tbl-wrap" id="plan-table-wrap"></div>
           <div class="muted" style="font-size:11.5px;">
-            说明：已硬性排除所有「暂停新增 / TrapGuard 退出」标的。半年度（126交易日）宽带再平衡：仅当偏离目标权重超过 ±15% 且老批次满 1 年免税时减超配；日常新增储蓄与股息直接补低配。
+            说明：已硬性排除所有非「可配置」权益标的（含双底仓红利 ETF）。非陷阱落选股与超配宽带减仓（>+15%）均仅卖出满 1 年免税批次（未满 1 年批次保留并扣减权益与行业额度）；权益零头已自动归集至低单价红利 ETF 整手，下方预期年息严格按实买整手核算。
           </div>
         </div>
         <div class="col-4 card card-pad" style="display:flex;flex-direction:column;gap:12px;">
@@ -272,15 +272,15 @@
       <div class="grid-12">
         <div class="col-8 card card-pad" style="display:flex;flex-direction:column;gap:10px;">
           <div class="row-between">
-            <strong style="font-size:14px;">2018–2026 同源策略净值曲线（含 10bp 滑点与税费）</strong>
+            <strong style="font-size:14px;">2018–2026 严格因果策略净值曲线（85%真现金公平对照 · 含10bp滑点与税费）</strong>
             <span id="bt-hover" class="num muted" style="font-size:12px;">悬停查看净值</span>
           </div>
           <div class="pills" style="font-size:11.5px;color:var(--muted);">
-            <span>● <span style="color:var(--c1);font-weight:600;">V2.0稳健(85%)</span></span>
-            <span>● <span style="color:var(--c4);font-weight:600;">12万整手方案A</span></span>
-            <span>● <span style="color:var(--c2);font-weight:600;">同池持有复投</span></span>
-            <span>● <span style="color:var(--c3);font-weight:600;">年度等权再平衡</span></span>
-            <span>● <span style="color:var(--c5);font-weight:600;">510880</span></span>
+            <span>● <span style="color:var(--c1);font-weight:600;">V2.0.2稳健(85%真现金)</span></span>
+            <span>● <span style="color:var(--c4);font-weight:600;">12万50/35/15方案A</span></span>
+            <span>● <span style="color:var(--c2);font-weight:600;">同池85%持有</span></span>
+            <span>● <span style="color:var(--c3);font-weight:600;">同池85%年度再平衡</span></span>
+            <span>● <span style="color:var(--c5);font-weight:600;">510880(85%)</span></span>
             <span>● <span id="legend-hs300" style="color:var(--muted);font-weight:600;">沪深300(含息)</span></span>
           </div>
           <canvas id="canvas-bt" height="285"></canvas>
@@ -318,15 +318,15 @@
             <span id="mc-badge" class="tag tag-ok num">--</span>
           </div>
           <div class="pills" id="mc-presets">
-            <button class="pill-btn" data-mc="24,5,3,4.2,2.0,16,2.0">单身低开销 (24万/存5万/支3万)</button>
-            <button class="pill-btn" data-mc="24,5,6,4.2,2.0,16,2.0" data-active="true">未来家庭 (24万/存5万/支6万)</button>
-            <button class="pill-btn" data-mc="50,10,12,4.2,2.0,16,2.0">进阶参考 (50万/存10万/支12万)</button>
+            <button class="pill-btn" data-mc="12,2.5,3,4.0,2.0,16,2.0" data-active="true">仅50%红利防御仓 (12万/存2.5万/支3万)</button>
+            <button class="pill-btn" data-mc="24,5,6,4.0,2.0,16,2.0">全可投资产口径 (24万/存5万/支6万)</button>
+            <button class="pill-btn" data-mc="50,10,12,4.0,2.0,16,2.0">进阶参考 (50万/存10万/支12万)</button>
           </div>
           <div class="form-grid">
-            <div class="form-field"><label>初始本金 (万)</label><input id="mc-init" type="number" value="24" min="1" max="2000" step="2" /></div>
-            <div class="form-field"><label>年新增储蓄 (万)</label><input id="mc-add" type="number" value="5" min="0" max="500" step="1" /></div>
-            <div class="form-field"><label>年目标支出 (万)</label><input id="mc-exp" type="number" value="6" min="1" max="300" step="1" /></div>
-            <div class="form-field"><label>组合息率 (%)</label><input id="mc-dy" type="number" value="4.2" min="1.5" max="9" step="0.2" /></div>
+            <div class="form-field"><label>初始本金 (万)</label><input id="mc-init" type="number" value="12" min="1" max="2000" step="2" /></div>
+            <div class="form-field"><label>年新增储蓄 (万)</label><input id="mc-add" type="number" value="2.5" min="0" max="500" step="0.5" /></div>
+            <div class="form-field"><label>年目标支出 (万)</label><input id="mc-exp" type="number" value="3" min="1" max="300" step="0.5" /></div>
+            <div class="form-field"><label>组合息率 (%)</label><input id="mc-dy" type="number" value="4.0" min="1.5" max="9" step="0.2" /></div>
             <div class="form-field"><label>股息年增 (%)</label><input id="mc-gr" type="number" value="2.0" min="-2" max="8" step="0.5" /></div>
             <div class="form-field"><label>年化波动 (%)</label><input id="mc-vol" type="number" value="16" min="0" max="35" step="1" /></div>
             <div class="form-field"><label>年均通胀 (%)</label><input id="mc-inf" type="number" value="2.0" min="0" max="6" step="0.5" /></div>
@@ -477,7 +477,9 @@
 
     function renderHeader() {
       document.getElementById('hdr-date').textContent = (DATA.as_of || '').slice(5);
-      document.getElementById('footer-meta').textContent = `红利防御仓 V2.0 · 数据日期 ${DATA.as_of} · 10Y国债 ${DATA.treasury.latest_10y.toFixed(2)}% · 零外部CDN离线单文件`;
+      const eqEl = document.getElementById('eq-cnt');
+      if (eqEl && DATA.summary) eqEl.textContent = DATA.summary.equity_count;
+      document.getElementById('footer-meta').textContent = `红利防御仓 V${cfg().version || '2.0.2'} · 数据日期 ${DATA.as_of} · 10Y国债 ${DATA.treasury.latest_10y.toFixed(2)}% · 零外部CDN离线单文件`;
     }
 
     // ==================== VIEW 1: OVERVIEW ====================
@@ -663,10 +665,10 @@
       else clr.classList.add('hidden');
     }
 
-    // ==================== VIEW 2: PORTFOLIO (50% SLEEVE) ====================
+    // ==================== VIEW 2: PORTFOLIO (50% SLEEVE · DYNAMIC LOT SWEEP) ====================
     function renderPortfolio() {
       const plans = DATA.allocation_plans || {};
-      const names = { A_retail_core: '方案 A · 中小资金极简', B_diversified_core: '方案 B · 进阶分散', C_pure_passive: '方案 C · 纯被动省心' };
+      const names = { A_retail_core: '方案 A · 12万级双底仓(50/35/15)', B_diversified_core: '方案 B · 进阶分散(≥30万)', C_pure_passive: '方案 C · 纯被动双ETF(<8万)' };
       document.getElementById('plan-tabs').innerHTML = Object.keys(plans).map(id => `
         <button class="seg-btn" type="button" data-plan="${id}" data-active="${id === activePlan}">${names[id] || id}</button>
       `).join('');
@@ -676,6 +678,10 @@
       if (!plan) return;
       const capRmb = capWan * 10000;
       const lotSize = cfg().board_lot_shares || 100;
+      const capPct = cfg().max_lookthrough_sector_weight_pct || 35;
+      const ltCfg = cfg().etf_lookthrough || {};
+      const planDef = (cfg().plan_defs || {})[activePlan] || {};
+      const idleRatePct = plan.idle_cash_rate_pct || 1.4;
       document.getElementById('cap-val').textContent = `${capWan} 万`;
       document.getElementById('plan-desc').textContent = plan.description;
 
@@ -683,53 +689,132 @@
       const exBox = document.getElementById('plan-excluded');
       if (excl.length) {
         exBox.className = 'alert-box alert-warn';
-        exBox.innerHTML = `<strong>已硬性剔除待复核 / 退出标的（目标权重 = 0%）：</strong>` +
+        exBox.innerHTML = `<strong>已硬性剔除待复核 / 退出标的（含 ETF，目标权重 = 0%）：</strong>` +
           excl.map(x => `<span class="tag ${x.status === 'TRAP_EXIT' ? 'tag-err' : 'tag-warn'}" style="margin-left:4px;">${x.name} (${x.status === 'TRAP_EXIT' ? '退出阀' : '暂停新增'})</span>`).join('');
       } else {
         exBox.className = 'hidden';
       }
 
-      const estDiv = capRmb * (plan.expected_portfolio_yield_pct / 100);
-      let unexec = 0;
-      const rowsHtml = (plan.holdings || []).map(h => {
+      // 动态复算当前滑块资金下的两阶段整手、零头归集至低单价红利ETF 与 2.5万债基合并
+      const eqRows = (plan.holdings || []).filter(h => h.broad_sector !== '现金债基').map(h => {
         const amt = capRmb * (h.weight_pct / 100);
         const lots = h.price > 0 ? Math.floor(amt / (h.price * lotSize)) : 0;
-        const lotAmt = lots * lotSize * h.price;
-        if (lots < 1) unexec++;
-        return `
-          <tr class="click-row" data-code="${h.code}">
-            <td class="left"><strong>${h.name}</strong> <span class="muted num">${h.code}</span><div class="muted" style="font-size:11px;">${h.broad_sector} · ${h.tier_label}</div></td>
-            <td class="num"><strong>${h.weight_pct.toFixed(1)}%</strong></td>
-            <td class="num">¥${Math.round(amt).toLocaleString()}</td>
-            <td class="num">${lots >= 1 ? `<strong>${lots} 手</strong> (${lots * lotSize}股)<div class="muted" style="font-size:11px;">实需 ¥${Math.round(lotAmt).toLocaleString()}</div>` : `<span class="tag tag-warn">不足1手·并入510880</span>`}</td>
-            <td class="num">${h.div_yield.toFixed(2)}%</td>
-            <td class="num">${h.vol_60d_pct != null ? h.vol_60d_pct.toFixed(1) + '%' : '--'}</td>
-          </tr>
-        `;
-      }).join('');
+        return { ...h, amt, lots, swept: 0, lotAmt: lots * lotSize * h.price };
+      });
+      const bondBudgetPct = ((plan.buckets || {}).cash_bond || 15) + (plan.unallocated_to_cash_pct || 0);
+      const bondRmb = capRmb * (bondBudgetPct / 100);
+      const bondAssets = DATA.assets.filter(a => a.asset.tier === 'cash_bond');
+      const effMaxBonds = bondRmb < 25000 ? 1 : (planDef.max_bond_etfs || 2);
+      const selBonds = bondAssets.slice(0, effMaxBonds);
+      const bondRows = selBonds.map(b => {
+        const wPct = bondBudgetPct / selBonds.length;
+        const price = Number(b.fundamental.current_price || 100);
+        const amt = capRmb * (wPct / 100);
+        const lots = price > 0 ? Math.floor(amt / (price * lotSize)) : 0;
+        return {
+          code: b.asset.code, name: b.asset.name, tier: b.asset.tier, broad_sector: b.asset.broad_sector,
+          tier_label: b.asset.tier_label, price, weight_pct: wPct, amt, lots, swept: 0,
+          lotAmt: lots * lotSize * price, div_yield: Number(b.fundamental.effective_div_yield || 1.4), vol_60d_pct: null,
+        };
+      });
+
+      // 权益零头自动归集至低单价可配红利 ETF（同步校验 35% 行业上限）
+      const tgtEqRmb = eqRows.reduce((s, r) => s + r.amt, 0);
+      let eqLeft = Math.max(0, tgtEqRmb - eqRows.reduce((s, r) => s + r.lotAmt, 0));
+      let sweptRmb = 0;
+      const calcLtRmb = () => {
+        const m = {};
+        eqRows.forEach(r => {
+          if (r.lotAmt <= 0) return;
+          if (ltCfg[r.code]) Object.entries(ltCfg[r.code]).forEach(([sec, rat]) => { m[sec] = (m[sec] || 0) + r.lotAmt * rat; });
+          else m[r.broad_sector] = (m[r.broad_sector] || 0) + r.lotAmt;
+        });
+        return m;
+      };
+      const etfRows = eqRows.filter(r => r.tier === 'entry_etf').sort((a, b) => a.price - b.price);
+      etfRows.forEach(eh => {
+        const lotCost = eh.price * lotSize;
+        if (lotCost <= 0 || eqLeft < lotCost) return;
+        const secRmb = calcLtRmb();
+        let maxAdd = Math.floor(eqLeft / lotCost);
+        Object.entries(ltCfg[eh.code] || {}).forEach(([sec, rat]) => {
+          if (rat <= 0) return;
+          const room = Math.max(0, capRmb * (capPct / 100) - (secRmb[sec] || 0));
+          maxAdd = Math.min(maxAdd, Math.floor(room / (lotCost * rat)));
+        });
+        if (maxAdd >= 1) {
+          const addAmt = maxAdd * lotCost;
+          eh.swept += maxAdd; eh.lots += maxAdd; eh.lotAmt = eh.lots * lotSize * eh.price;
+          eqLeft = Math.max(0, eqLeft - addAmt); sweptRmb += addAmt;
+        }
+      });
+
+      const allRows = [...eqRows, ...bondRows].map(r => ({ ...r, actualW: capRmb > 0 ? (r.lotAmt / capRmb) * 100 : 0 }));
+      allRows.sort((a, b) => (b.actualW - a.actualW) || (b.weight_pct - a.weight_pct));
+
+      const actualInvested = allRows.reduce((s, r) => s + r.lotAmt, 0);
+      const idleCash = Math.max(0, capRmb - actualInvested);
+      const idlePct = capRmb > 0 ? (idleCash / capRmb) * 100 : 0;
+      const targetYield = allRows.reduce((s, r) => s + (r.weight_pct / 100) * r.div_yield, 0);
+      const staticDiv = allRows.reduce((s, r) => s + r.lotAmt * (r.div_yield / 100), 0);
+      const totalIncome = staticDiv + idleCash * (idleRatePct / 100);
+      const actualYieldWithIdle = capRmb > 0 ? (totalIncome / capRmb) * 100 : 0;
+      const staticYield = capRmb > 0 ? (staticDiv / capRmb) * 100 : 0;
+      const unexec = allRows.filter(r => r.lots < 1).length;
+
+      const rowsHtml = allRows.map(h => `
+        <tr class="click-row" data-code="${h.code}">
+          <td class="left"><strong>${h.name}</strong> <span class="muted num">${h.code}</span><div class="muted" style="font-size:11px;">${h.broad_sector} · ${h.tier_label}</div></td>
+          <td class="num">${h.weight_pct.toFixed(1)}%<div class="muted" style="font-size:11px;">实买 <strong>${h.actualW.toFixed(1)}%</strong></div></td>
+          <td class="num">¥${Math.round(h.amt).toLocaleString()}</td>
+          <td class="num">${h.lots >= 1 ? `<strong>${h.lots} 手</strong> (${h.lots * lotSize}股)${h.swept > 0 ? `<div style="font-size:11px;color:var(--primary);">含零头归集 +${h.swept} 手</div>` : `<div class="muted" style="font-size:11px;">实需 ¥${Math.round(h.lotAmt).toLocaleString()}</div>`}` : `<span class="tag tag-warn">不足1手·已归集ETF</span>`}</td>
+          <td class="num">¥${Math.round(h.lotAmt).toLocaleString()}</td>
+          <td class="num">${h.div_yield.toFixed(2)}%</td>
+        </tr>
+      `).join('');
 
       document.getElementById('plan-kpis').innerHTML = `
         <div class="pills num">
-          <span>静态组合息率 <strong style="color:var(--success)">${plan.expected_portfolio_yield_pct.toFixed(2)}%</strong></span>
+          <span>实操综合息率 <strong style="color:var(--success)">${actualYieldWithIdle.toFixed(2)}%</strong></span>
+          <span class="muted">（纯实买静态 ${staticYield.toFixed(2)}% / 目标 ${targetYield.toFixed(2)}%）</span>
           <span>·</span>
-          <span>预估年息 <strong>¥${Math.round(estDiv).toLocaleString()}</strong></span>
+          <span>实操年息 <strong>¥${Math.round(totalIncome).toLocaleString()}</strong></span>
           <span>·</span>
-          <span class="muted">月均 ¥${Math.round(estDiv / 12).toLocaleString()}</span>
+          <span class="muted">实投 ¥${Math.round(actualInvested).toLocaleString()} ｜ 零头现金 ¥${Math.round(idleCash).toLocaleString()} (${idlePct.toFixed(1)}%)</span>
         </div>
-        <div>${unexec > 0 ? `<span class="tag tag-warn">${unexec} 只个股在 ${capWan} 万资金下不足 1 手，建议用方案 A 或方案 C</span>` : `<span class="tag tag-ok">全部标的均可整手执行</span>`}</div>
+        <div>${unexec > 0 ? `<span class="tag tag-warn">${unexec} 标的不满 1 手已归集至红利ETF（+${Math.round(sweptRmb).toLocaleString()}元）</span>` : `<span class="tag tag-ok">全池可整手执行${sweptRmb > 0 ? ` · 零头归集 ¥${Math.round(sweptRmb).toLocaleString()}` : ''}</span>`}</div>
       `;
       document.getElementById('plan-table-wrap').innerHTML = `
         <table>
-          <thead><tr><th class="left">标的</th><th>目标权重</th><th>目标金额</th><th>建议整手 (100股)</th><th>有效股息</th><th>60日波动</th></tr></thead>
-          <tbody>${rowsHtml}</tbody>
+          <thead><tr><th class="left">标的（点击查明细）</th><th>目标 / 实买占比</th><th>目标金额</th><th>可执行整手清单</th><th>实买金额</th><th>有效股息</th></tr></thead>
+          <tbody>
+            ${rowsHtml}
+            <tr style="background:var(--content);">
+              <td class="left"><strong>场内逆回购 / 货币零头现金</strong><div class="muted" style="font-size:11px;">整手取整后剩余安全垫现金（按 ${idleRatePct.toFixed(2)}% 估算）</div></td>
+              <td class="num"><strong>${idlePct.toFixed(1)}%</strong></td>
+              <td class="num">--</td>
+              <td class="num muted">随时可用</td>
+              <td class="num"><strong>¥${Math.round(idleCash).toLocaleString()}</strong></td>
+              <td class="num">${idleRatePct.toFixed(2)}%</td>
+            </tr>
+          </tbody>
         </table>
       `;
       document.querySelectorAll('#plan-table-wrap tr[data-code]').forEach(tr => tr.addEventListener('click', () => openDrawer(tr.dataset.code)));
 
-      const risk = plan.risk || {}, lt = risk.lookthrough_groups || {};
-      const capPct = cfg().max_lookthrough_sector_weight_pct || 35;
-      document.getElementById('plan-lookthrough').innerHTML = Object.entries(lt).map(([sec, pct]) => {
-        const breach = sec !== '现金债基' && pct > capPct;
+      // 实买整手口径实时穿透行业分布
+      const ltPct = {};
+      allRows.forEach(r => {
+        if (r.actualW <= 0) return;
+        if (ltCfg[r.code]) Object.entries(ltCfg[r.code]).forEach(([sec, rat]) => { ltPct[sec] = (ltPct[sec] || 0) + r.actualW * rat; });
+        else ltPct[r.broad_sector] = (ltPct[r.broad_sector] || 0) + r.actualW;
+      });
+      if (idlePct >= 0.05) ltPct['现金债基'] = (ltPct['现金债基'] || 0) + idlePct;
+      const ltEntries = Object.entries(ltPct).sort((a, b) => b[1] - a[1]);
+      const eqMax = ltEntries.filter(([s]) => s !== '现金债基')[0] || ['--', 0];
+
+      document.getElementById('plan-lookthrough').innerHTML = ltEntries.map(([sec, pct]) => {
+        const breach = sec !== '现金债基' && pct > capPct + 0.1;
         return `
           <div>
             <div class="row-between" style="font-size:12px;margin-bottom:4px;">
@@ -740,41 +825,43 @@
           </div>
         `;
       }).join('');
+      const risk = plan.risk || {};
       document.getElementById('plan-risk-stats').innerHTML = `
         <div>有效持仓集中度：<strong class="num">${risk.effective_names ?? '--'}</strong> 只等效标的</div>
-        <div>最高权益穿透行业：<strong>${risk.max_equity_sector ?? '--'}</strong> (<span class="num">${risk.max_equity_sector_pct ?? 0}%</span>，红线 ≤ ${capPct}%)</div>
+        <div>最高权益穿透行业（实买口径）：<strong>${eqMax[0]}</strong> (<span class="num">${eqMax[1].toFixed(1)}%</span>，硬红线 ≤ ${capPct}%)</div>
         <div>常态 250 日平均相关：<span class="num">${risk.mean_corr_250 ?? '--'}</span> ｜ 暴跌日相关：<span class="num">${risk.stress_mean_corr ?? '--'}</span></div>
         <div>近 250 日最差 5% 交易日均值：<span class="num">${fmtPct(risk.es95_pct)}</span></div>
       `;
     }
 
-    // ==================== VIEW 3: BACKTEST ====================
+    // ==================== VIEW 3: BACKTEST (STRICT CAUSAL + FAIR BENCHMARKS) ====================
     function renderBacktest() {
       const bt = DATA.backtest || {};
       if (!bt.available) {
         document.getElementById('bt-method-box').textContent = bt.error || '本次未运行回测。';
         return;
       }
-      const m = bt.metrics.strategy, mRet = bt.metrics.retail_plan_a, mBh = bt.metrics.buy_hold;
+      const m = bt.metrics.strategy, mRet = bt.metrics.retail_plan_a;
+      const mReb85 = bt.metrics.annual_rebal_85 || bt.metrics.annual_rebal;
       const m300 = bt.metrics.hs300_tr || bt.metrics.hs300_price;
-      const ts = bt.trading_stats;
+      const ts = bt.trading_stats, rs = bt.retail_plan_a_stats || {};
       document.getElementById('legend-hs300').textContent = bt.hs300_is_tr ? '510300沪深300(含息)' : '000300沪深300(价格)';
 
       document.getElementById('bt-kpis').innerHTML = `
         <div class="kpi-cell">
-          <div class="kpi-label">V2.0 稳健版 (85%权益)</div>
+          <div class="kpi-label">V2.0.2 稳健版 (85%真现金)</div>
           <div class="kpi-val num" style="color:var(--success)">${m.cagr_pct.toFixed(2)}%</div>
-          <div class="kpi-sub num">累计 ${fmtPct(m.total_return_pct)} · 夏普 ${m.sharpe_ratio.toFixed(2)}</div>
+          <div class="kpi-sub num">均现 ${ts.avg_cash_pct}% · 夏普 ${m.sharpe_ratio.toFixed(2)} · 回撤 ${m.max_drawdown_pct.toFixed(1)}%</div>
         </div>
         <div class="kpi-cell">
-          <div class="kpi-label">最大回撤 / 最长水下</div>
-          <div class="kpi-val num">${m.max_drawdown_pct.toFixed(2)}%</div>
-          <div class="kpi-sub num">水下 ${m.underwater_days} 交易日 · 最差日 ${m.worst_day_pct}%</div>
+          <div class="kpi-label">同池85%年度等权(公平对照)</div>
+          <div class="kpi-val num">${mReb85.cagr_pct.toFixed(2)}%</div>
+          <div class="kpi-sub num">回撤 ${mReb85.max_drawdown_pct.toFixed(2)}% · 水下 ${mReb85.underwater_days} 日</div>
         </div>
         <div class="kpi-cell">
-          <div class="kpi-label">12万中小资金方案A (整手)</div>
+          <div class="kpi-label">12万方案A (50/35/15整手)</div>
           <div class="kpi-val num">${mRet.cagr_pct.toFixed(2)}%</div>
-          <div class="kpi-sub num">回撤 ${mRet.max_drawdown_pct.toFixed(2)}% · 整手拦截 ${bt.retail_plan_a_stats.blocked_lot} 单</div>
+          <div class="kpi-sub num">回撤 ${mRet.max_drawdown_pct.toFixed(2)}% · 均现 ${rs.avg_cash_pct ?? '--'}% · 持股 ${rs.final_stocks_held ?? '--'}只</div>
         </div>
         <div class="kpi-cell">
           <div class="kpi-label">${bt.hs300_is_tr ? '510300 沪深300含息' : '沪深300价格'}</div>
@@ -784,36 +871,38 @@
       `;
 
       document.getElementById('bt-method-box').innerHTML = `
-        <strong>同源回测说明（${bt.period}，覆盖期初可交易 ${bt.universe.length} 只标的）：</strong>${bt.method}
-        <div class="muted" style="margin-top:4px;">TrapGuard 触发硬退出 <strong class="num">${ts.trap_exit_count}</strong> 次 ｜ 年化换手 <strong class="num">${ts.annual_turnover_x}x</strong> ｜ 累计净股息 <strong class="num">¥${Math.round(ts.total_net_dividend_rmb).toLocaleString()}</strong> ｜ 已扣红利税 <strong class="num">¥${Math.round(ts.total_div_tax_paid_rmb).toLocaleString()}</strong> ｜ 佣金印花税 <strong class="num">¥${Math.round(ts.total_fees_paid_rmb).toLocaleString()}</strong></div>
+        <strong>因果回测与证据边界（${bt.period}，覆盖期初可交易 ${bt.universe.length} 只标的）：</strong>${bt.method}
+        <div class="muted" style="margin-top:4px;">稳健版审计：均现 <strong class="num">${ts.avg_cash_pct}%</strong> ｜ 最高穿透行业 <strong class="num">${ts.max_lt_sector_pct ?? '--'}%</strong> ｜ TrapGuard 硬退出 <strong class="num">${ts.trap_exit_count}</strong> 次 ｜ 年化换手 <strong class="num">${ts.annual_turnover_x}x</strong> ｜ 减超配/轮出红利税 <strong class="num">¥${Math.round(ts.trim_div_tax_paid_rmb || 0)}</strong>（总红利税 ¥${Math.round(ts.total_div_tax_paid_rmb).toLocaleString()}，佣金印花税 ¥${Math.round(ts.total_fees_paid_rmb).toLocaleString()}）</div>
       `;
 
       const rows = [
-        ['strategy', 'V2.0 稳健版（85%权益 + TrapGuard）'],
-        ['v2_100', 'V2.0 全权益版（100%权益 + TrapGuard）'],
-        ['retail_plan_a', '12万中小资金方案A（60%ETF+25%股+整手+5元佣金）'],
-        ['buy_hold', '同池等权买入持有复投（基准）'],
-        ['annual_rebal', '同池年度等权再平衡（简单对照）'],
-        ['matched_cash', '同池逐日匹配现金（归因对照）'],
-        ['dividend_etf', '红利ETF 510880 含息持有'],
-        [bt.hs300_is_tr ? 'hs300_tr' : 'hs300_price', bt.hs300_is_tr ? '沪深300ETF 510300（真实含息基准）' : '沪深300指数（不含息价格）'],
+        ['strategy', 'V2.0.2 稳健版（85%真现金 + 财年TrapGuard + 免税轮出）'],
+        ['annual_rebal_85', '同池年度等权再平衡（85%真现金公平对照）'],
+        ['buy_hold_85', '同池等权买入持有复投（85%真现金公平对照）'],
+        ['retail_plan_a', '12万方案A（50%ETF+35%3股+15%真现金+整手归集）'],
+        ['dividend_etf_85', '红利ETF 510880（85%真现金含息对照）'],
+        ['v2_100', 'V2.0.2 全权益版（100%权益）'],
+        ['annual_rebal', '同池年度等权再平衡（100%权益对照）'],
+        ['buy_hold', '同池等权买入持有复投（100%权益对照）'],
+        ['dividend_etf', '红利ETF 510880（100%含息持有）'],
+        [bt.hs300_is_tr ? 'hs300_tr' : 'hs300_price', bt.hs300_is_tr ? '沪深300ETF 510300（真实含息宽基基准）' : '沪深300指数（不含息价格）'],
       ].filter(([k]) => bt.metrics[k]);
 
       document.getElementById('bt-compare-table').innerHTML = `
         <table>
-          <thead><tr><th class="left">策略 / 基准</th><th>累计收益</th><th>年化 CAGR</th><th>最大回撤</th><th>年化波动</th><th>夏普比率</th><th>卡玛比率</th><th>最长水下(日)</th></tr></thead>
+          <thead><tr><th class="left">策略 / 公平基准</th><th>累计收益</th><th>年化 CAGR</th><th>最大回撤</th><th>年化波动</th><th>夏普比率</th><th>卡玛比率</th><th>最长水下(日)</th></tr></thead>
           <tbody>
             ${rows.map(([k, lbl]) => {
               const v = bt.metrics[k];
-              return `<tr><td class="left" style="font-weight:${k === 'strategy' ? 650 : 400}">${lbl}</td><td class="num">${fmtPct(v.total_return_pct)}</td><td class="num"><strong>${v.cagr_pct.toFixed(2)}%</strong></td><td class="num">${v.max_drawdown_pct.toFixed(2)}%</td><td class="num">${v.ann_volatility_pct.toFixed(2)}%</td><td class="num">${v.sharpe_ratio.toFixed(2)}</td><td class="num">${v.calmar_ratio.toFixed(2)}</td><td class="num">${v.underwater_days}</td></tr>`;
+              return `<tr><td class="left" style="font-weight:${k === 'strategy' || k === 'retail_plan_a' ? 650 : 400}">${lbl}</td><td class="num">${fmtPct(v.total_return_pct)}</td><td class="num"><strong>${v.cagr_pct.toFixed(2)}%</strong></td><td class="num">${v.max_drawdown_pct.toFixed(2)}%</td><td class="num">${v.ann_volatility_pct.toFixed(2)}%</td><td class="num">${v.sharpe_ratio.toFixed(2)}</td><td class="num">${v.calmar_ratio.toFixed(2)}</td><td class="num">${v.underwater_days}</td></tr>`;
             }).join('')}
           </tbody>
         </table>
       `;
 
-      const b20 = bt.bootstrap?.block_20_excess_pp;
+      const b20 = bt.bootstrap?.block_20_excess_pp, p20 = bt.bootstrap?.block_20_p_beat_pct;
       document.getElementById('bt-extra-notes').innerHTML = b20
-        ? `配对 20 日区块重采样（1,000 次）：V2.0 85% 相对逐日匹配现金年化差 95% 区间为 <strong class="num">[${b20[0][0]}, ${b20[2][0]}] pp</strong>（中位 ${b20[1][0]} pp）；相对全仓买入持有为 <strong class="num">[${b20[0][1]}, ${b20[2][1]}] pp</strong>。夏普无风险利率采用区间真实中国 10Y 国债均值 <strong class="num">${bt.sharpe_rf_annual_pct}%</strong>。`
+        ? `配对 20 日循环区块重采样（1,000 次，严格同 85% 真现金口径）：V2.0.2 相对年度等权再平衡年化差 95% 区间为 <strong class="num">[${b20[0][0]}, ${b20[2][0]}] pp</strong>（中位 ${b20[1][0]} pp${p20 ? `，跑赢概率 ${p20[0]}%` : ''}）；相对买入持有为 <strong class="num">[${b20[0][1]}, ${b20[2][1]}] pp</strong>（中位 ${b20[1][1]} pp${p20 ? `，跑赢概率 ${p20[1]}%` : ''}）。<strong>提示：95% 置信区间跨零说明 9 年样本尚不足以构成统计意义上的“必胜 Alpha”，核心价值在于低回撤与防陷阱风控。</strong>夏普无风险利率采用区间真实 10Y 国债均值 <strong class="num">${bt.sharpe_rf_annual_pct}%</strong>。`
         : '';
 
       const trades = (bt.recent_trades || []).slice().reverse();
@@ -999,8 +1088,10 @@
       const rawTax = isEtf ? 0 : (days <= c.dividend_tax_short_days ? c.dividend_tax_lt_30d_pct : (days <= c.dividend_tax_mid_days ? c.dividend_tax_30d_1y_pct : c.dividend_tax_gt_1y_pct));
       const effTax = crossed ? rawTax : 0;
       const taxDrag = dy * (effTax / 100);
-      const commOneWay = Math.max(c.min_commission_rmb || 5, amt * 0.00025);
-      const stamp = isEtf ? 0 : amt * 0.0005;
+      const commRate = c.commission_rate ?? 0.00025;
+      const stampRate = c.stamp_duty_sell ?? 0.0005;
+      const commOneWay = Math.max(c.min_commission_rmb || 5, amt * commRate);
+      const stamp = isEtf ? 0 : amt * stampRate;
       const rtFeePct = ((commOneWay * 2 + stamp) / amt) * 100;
       const netDy = dy - taxDrag;
 
