@@ -1,0 +1,262 @@
+{
+  "schema_version": "2.0",
+  "as_of_date": "2026-12-30",
+  "latest_cgb_10y": 1.5589,
+  "avg_pool_div_yield": 4.1,
+  "avg_pool_spread": 2.54,
+  "assets": {
+    "511880": {
+      "name": "银华日利ETF",
+      "price": 100.045,
+      "div_yield": 1.4,
+      "raw_div_yield": 1.4,
+      "spread": 0.0,
+      "status": "BOND_PARK",
+      "status_label": "泊车/防御底仓",
+      "below_sma250": true,
+      "vol_60d_pct": 2.15
+    },
+    "511580": {
+      "name": "国债政金债ETF",
+      "price": 110.427,
+      "div_yield": 1.56,
+      "raw_div_yield": 1.56,
+      "spread": 0.0,
+      "status": "BOND_PARK",
+      "status_label": "泊车/防御底仓",
+      "below_sma250": false,
+      "vol_60d_pct": 0.35
+    },
+    "551510": {
+      "name": "科创债ETF华泰柏瑞",
+      "price": 102.645,
+      "div_yield": 2.54,
+      "raw_div_yield": 2.54,
+      "spread": 0.0,
+      "status": "BOND_PARK",
+      "status_label": "泊车/防御底仓",
+      "below_sma250": false,
+      "vol_60d_pct": 2.58
+    },
+    "511070": {
+      "name": "公司债ETF南方",
+      "price": 103.228,
+      "div_yield": 2.93,
+      "raw_div_yield": 2.93,
+      "spread": 0.0,
+      "status": "BOND_PARK",
+      "status_label": "泊车/防御底仓",
+      "below_sma250": false,
+      "vol_60d_pct": 2.6
+    },
+    "510880": {
+      "name": "红利ETF华泰柏瑞",
+      "price": 3.541,
+      "div_yield": 4.04,
+      "raw_div_yield": 4.04,
+      "spread": 2.48,
+      "status": "ELIGIBLE",
+      "status_label": "可配置·核心底仓",
+      "below_sma250": false,
+      "vol_60d_pct": 14.29
+    },
+    "600900": {
+      "name": "长江电力",
+      "price": 31.39,
+      "div_yield": 3.19,
+      "raw_div_yield": 3.19,
+      "spread": 1.63,
+      "status": "ELIGIBLE",
+      "status_label": "可配置·通过体检",
+      "below_sma250": false,
+      "vol_60d_pct": 15.89
+    },
+    "601318": {
+      "name": "中国平安",
+      "price": 56.22,
+      "div_yield": 4.86,
+      "raw_div_yield": 4.86,
+      "spread": 3.3,
+      "status": "ELIGIBLE",
+      "status_label": "可配置·通过体检",
+      "below_sma250": false,
+      "vol_60d_pct": 18.31
+    },
+    "600941": {
+      "name": "中国移动",
+      "price": 106.86,
+      "div_yield": 4.41,
+      "raw_div_yield": 4.41,
+      "spread": 2.85,
+      "status": "ELIGIBLE",
+      "status_label": "可配置·通过体检",
+      "below_sma250": false,
+      "vol_60d_pct": 25.17
+    },
+    "601728": {
+      "name": "中国电信",
+      "price": 7.25,
+      "div_yield": 3.47,
+      "raw_div_yield": 3.47,
+      "spread": 1.91,
+      "status": "ELIGIBLE",
+      "status_label": "可配置·通过体检",
+      "below_sma250": false,
+      "vol_60d_pct": 29.27
+    },
+    "601857": {
+      "name": "中国石油",
+      "price": 13.02,
+      "div_yield": 3.92,
+      "raw_div_yield": 3.92,
+      "spread": 2.36,
+      "status": "PAUSE_REVIEW",
+      "status_label": "暂停新增，待复核",
+      "below_sma250": false,
+      "vol_60d_pct": 38.07
+    },
+    "600028": {
+      "name": "中国石化",
+      "price": 6.0,
+      "div_yield": 3.62,
+      "raw_div_yield": 3.62,
+      "spread": 2.06,
+      "status": "PAUSE_REVIEW",
+      "status_label": "暂停新增，待复核",
+      "below_sma250": false,
+      "vol_60d_pct": 30.31
+    },
+    "600938": {
+      "name": "中国海油",
+      "price": 31.47,
+      "div_yield": 4.11,
+      "raw_div_yield": 4.11,
+      "spread": 2.55,
+      "status": "PAUSE_REVIEW",
+      "status_label": "暂停新增，待复核",
+      "below_sma250": true,
+      "vol_60d_pct": 31.84
+    },
+    "601088": {
+      "name": "中国神华",
+      "price": 52.83,
+      "div_yield": 3.8,
+      "raw_div_yield": 3.8,
+      "spread": 2.25,
+      "status": "PAUSE_REVIEW",
+      "status_label": "暂停新增，待复核",
+      "below_sma250": false,
+      "vol_60d_pct": 27.47
+    },
+    "601398": {
+      "name": "工商银行",
+      "price": 9.04,
+      "div_yield": 3.54,
+      "raw_div_yield": 3.54,
+      "spread": 1.98,
+      "status": "ELIGIBLE",
+      "status_label": "可配置·通过体检",
+      "below_sma250": false,
+      "vol_60d_pct": 21.52
+    },
+    "600036": {
+      "name": "招商银行",
+      "price": 45.29,
+      "div_yield": 4.45,
+      "raw_div_yield": 4.45,
+      "spread": 2.89,
+      "status": "ELIGIBLE",
+      "status_label": "可配置·通过体检",
+      "below_sma250": false,
+      "vol_60d_pct": 16.68
+    },
+    "601006": {
+      "name": "大秦铁路",
+      "price": 4.94,
+      "div_yield": 4.49,
+      "raw_div_yield": 4.49,
+      "spread": 2.93,
+      "status": "PAUSE_REVIEW",
+      "status_label": "暂停新增，待复核",
+      "below_sma250": false,
+      "vol_60d_pct": 18.54
+    },
+    "600795": {
+      "name": "国电电力",
+      "price": 5.51,
+      "div_yield": 4.37,
+      "raw_div_yield": 4.37,
+      "spread": 2.81,
+      "status": "ELIGIBLE",
+      "status_label": "可配置·通过体检",
+      "below_sma250": false,
+      "vol_60d_pct": 21.85
+    },
+    "600887": {
+      "name": "伊利股份",
+      "price": 34.69,
+      "div_yield": 3.98,
+      "raw_div_yield": 3.98,
+      "spread": 2.42,
+      "status": "ELIGIBLE",
+      "status_label": "可配置·通过体检",
+      "below_sma250": false,
+      "vol_60d_pct": 21.64
+    },
+    "000538": {
+      "name": "云南白药",
+      "price": 58.47,
+      "div_yield": 2.71,
+      "raw_div_yield": 2.71,
+      "spread": 1.15,
+      "status": "ELIGIBLE",
+      "status_label": "可配置·通过体检",
+      "below_sma250": false,
+      "vol_60d_pct": 16.57
+    },
+    "600329": {
+      "name": "达仁堂",
+      "price": 38.48,
+      "div_yield": 4.16,
+      "raw_div_yield": 12.45,
+      "spread": 2.6,
+      "status": "PAUSE_REVIEW",
+      "status_label": "暂停新增，待复核",
+      "below_sma250": false,
+      "vol_60d_pct": 30.69
+    },
+    "600750": {
+      "name": "华润江中",
+      "price": 23.0,
+      "div_yield": 6.0,
+      "raw_div_yield": 6.0,
+      "spread": 4.44,
+      "status": "ELIGIBLE",
+      "status_label": "可配置·通过体检",
+      "below_sma250": true,
+      "vol_60d_pct": 29.45
+    },
+    "601107": {
+      "name": "四川成渝",
+      "price": 6.97,
+      "div_yield": 4.26,
+      "raw_div_yield": 4.26,
+      "spread": 2.7,
+      "status": "ELIGIBLE",
+      "status_label": "可配置·通过体检",
+      "below_sma250": false,
+      "vol_60d_pct": 26.79
+    },
+    "000333": {
+      "name": "美的集团",
+      "price": 95.21,
+      "div_yield": 4.52,
+      "raw_div_yield": 4.52,
+      "spread": 2.96,
+      "status": "ELIGIBLE",
+      "status_label": "可配置·通过体检",
+      "below_sma250": false,
+      "vol_60d_pct": 19.82
+    }
+  }
+}
