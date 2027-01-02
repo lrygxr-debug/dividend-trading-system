@@ -149,6 +149,7 @@ DATA_FETCH_CONFIG = {
     "http_retry_backoff_sec": 0.4,
     "default_max_workers": 8,
     "tencent_max_bars_per_request": 640,    # 腾讯接口单次上限 640 根；分段严格 ≤2 年（~485 根）防静默截断
+    "new_year_empty_chunk_grace_days": 20,  # 跨年新分段起始后 20 自然日内（元旦/春节休市尚无交易日）允许尾段返回空，逾期仍严格报错
     "treasury_start_date": "2015-01-01",
     "dividend_start_date": "2014-01-01",
     "eastmoney_treasury_page_size": 500,
@@ -191,7 +192,8 @@ STRATEGY_CONFIG = {
     "trap_exit_confirm_days": 5,            # [滞后确认带] 连续 5 个交易日确认跌破方触发 TRAP_EXIT
     "trap_recover_ma_buffer_pct": 3.0,      # [恢复冷静期] 站回 SMA250 × (1 + 3%)
     "trap_recover_confirm_days": 20,        # [恢复冷静期] 连续 20 个交易日确认站稳且财年派息企稳才解除退出状态
-    "treasury_max_lag_calendar_days": 4,    # 允许中债曲线 T-1/跨周末滞后，避免 15:30–17:00 误锁全池
+    "quote_max_lead_calendar_days": 12,     # 允许盘中实时报价领先上日K线（覆盖元旦/春节/国庆长假首日跨度）
+    "treasury_max_lag_calendar_days": 12,   # 允许中债曲线 T-1/跨长假滞后，避免节后首日 15:30–17:30 误锁全池
     "ma_obs_daily": 120,                    # 仅作图表观察线，不参与买卖决策
     "ma_obs_weekly": 60,                    # 仅作图表观察线，不参与买卖决策
 

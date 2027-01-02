@@ -423,3 +423,77 @@ def test_etf_dividends_retry_and_fallback(monkeypatch, tmp_path):
     df = source._fetch_etf_dividends("510880")
     assert len(calls) == 2 and calls[0].startswith("https://") and calls[1].startswith("http://")
     assert len(df) == 1 and df.iloc[0]["ex_date"] == "2026-01-21" and df.iloc[0]["dps"] == pytest.approx(0.143)
+
+
+def test_new_year_empty_tail_chunk_allowed_but_historical_missing_still_fails(monkeypatch, tmp_path):
+    """元旦/跨年首个新分段尚无交易日时允许尾段返回空，不中断刷新；历史分段缺失仍严格报错。"""
+    from datetime import datetime as _real_dt
+    import data.fetcher as fetcher
+
+    class _FakeNewYearDT(_real_dt):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2027, 1, 2, 10, 0, 0)
+
+    monkeypatch.setattr(fetcher, "datetime", _FakeNewYearDT)
+    monkeypatch.setattr(
+        fetcher,
+        "KLINE_CHUNKS",
+        [("2025-01-01", "2026-12-31"), ("2027-01-01", "2027-12-31"), ("2028-01-01", "2028-12-31")],
+    )
+    source = MarketDataFetcher(tmp_path)
+
+    def fake_json(url, params=None, retries=1):
+        param = (params or {}).get("param", "")
+        if "2025-01-01" in param:
+            return {"code": 0, "data": {"sh000001": {"day": [["2026-12-31", 3400, 3410, 3420, 3390, 1000]]}}}
+        return {"code": 0, "data": {"sh000001": {"day": [], "qt": {}, "prec": "2"}}}
+
+    monkeypatch.setattr(source, "_get_json", fake_json)
+    df = source.fetch_kline_daily("sh000001", "qfq", force_refresh=True)
+    assert len(df) == 1 and df.iloc[-1]["date"] == "2026-12-31"
+
+    # 若已过 20 天宽限期（如 2027-05-01）仍返回空，必须严格报错拦截残缺数据
+    class _FakeMayDT(_real_dt):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2027, 5, 1, 10, 0, 0)
+
+    monkeypatch.setattr(fetcher, "datetime", _FakeMayDT)
+    with pytest.raises(RuntimeError):
+        source.fetch_kline_daily("sh000001", "qfq", force_refresh=True)
+
+
+def test_holiday_quote_lead_and_treasury_lag_tolerance():
+    """元旦/春节长假首日盘中报价领先（如 4~9 天）与中债延迟不超过 12 天时保持 ELIGIBLE，超限仍锁定。"""
+    d = _make_bars(5, start="2026-12-25")
+    d["date"] = ["2026-12-25", "2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31"]
+    mkt_day = "2026-12-31"
+    ann = [
+        dict(report_date="2025-12-31", net_profit_yi=100.0, fcf_yi=80.0),
+        dict(report_date="2024-12-31", net_profit_yi=98.0, fcf_yi=78.0),
+        dict(report_date="2023-12-31", net_profit_yi=95.0, fcf_yi=75.0),
+    ]
+    div_ok = pd.DataFrame([
+        dict(report_date="2024-12-31", ex_date="2025-07-01", dps=1.00, split_ratio=1.0),
+        dict(report_date="2025-12-31", ex_date="2026-07-01", dps=1.02, split_ratio=1.0),
+    ])
+    # 2027-01-04（元旦节后首日，领先上日K线 4 自然日）应为 info_notes 而非硬锁定
+    rev_holiday = review_asset(
+        STOCK_POOL_MAP["600941"], {"special_dividend_spike": False},
+        {"quote_time": "20270104103000", "price": 100.0},
+        d, d, d, {"annual": ann, "latest": ann[0]}, div_ok, mkt_day, "2026-12-22",
+        {"below_sma250": False, "below_sma250_confirmed": False},
+    )
+    assert rev_holiday["status"] == "ELIGIBLE"
+    assert len(rev_holiday["info_notes"]) >= 2
+
+    # 超过 12 自然日跨度仍必须触发 PAUSE_REVIEW
+    rev_stale = review_asset(
+        STOCK_POOL_MAP["600941"], {"special_dividend_spike": False},
+        {"quote_time": "20270120103000", "price": 100.0},
+        d, d, d, {"annual": ann, "latest": ann[0]}, div_ok, mkt_day, mkt_day,
+        {"below_sma250": False, "below_sma250_confirmed": False},
+    )
+    assert rev_stale["status"] == "PAUSE_REVIEW"
+

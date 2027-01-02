@@ -222,8 +222,14 @@ class MarketDataFetcher:
                  "https://web.ifzq.gtimg.cn")
         index = any(b["tencent_symbol"] == tencent_symbol for b in BENCHMARKS.values())
         max_bars = DATA_FETCH_CONFIG["tencent_max_bars_per_request"]
+        grace_days = int(DATA_FETCH_CONFIG["new_year_empty_chunk_grace_days"])
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        today_ts = pd.Timestamp(today_str)
+        active_chunks = [(s, e) for s, e in KLINE_CHUNKS if s <= today_str]
         all_bars: List[List[Any]] = []
-        for start, end in KLINE_CHUNKS:
+        for chunk_idx, (start, end) in enumerate(active_chunks):
+            is_last_chunk = chunk_idx == len(active_chunks) - 1
+            newly_opened = is_last_chunk and 0 <= (today_ts - pd.Timestamp(start)).days <= grace_days
             adj_flag = adjust if adjust else ""
             param = f"{tencent_symbol},day,{start},{end},{max_bars},{adj_flag}"
             errors = []
@@ -239,7 +245,13 @@ class MarketDataFetcher:
                         field = "day" if index or not adjust else f"{adjust}day"
                         bars = sym_data.get(field)
                         if not bars:
-                            if not all_bars and not sym_data.get("day") and sym_data and resp.get("code") == 0:
+                            valid_empty = (
+                                isinstance(sym_data, dict)
+                                and bool(sym_data)
+                                and not sym_data.get("day")
+                                and resp.get("code") == 0
+                            )
+                            if valid_empty and (not all_bars or newly_opened):
                                 fetched = True
                                 break
                             raise ValueError(f"缺少 {field}")

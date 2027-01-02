@@ -88,9 +88,10 @@ def review_asset(
         flags.append("日K或周K日期未与大盘基准对齐（可能停牌或缓存残缺）")
     if quote_day and market_day:
         q_diff = (pd.Timestamp(quote_day) - pd.Timestamp(market_day)).days
+        max_lead = STRATEGY_CONFIG["quote_max_lead_calendar_days"]
         if q_diff < 0:
             flags.append(f"实时报价日期({quote_day})落后于日线({market_day})")
-        elif q_diff > 3:
+        elif q_diff > max_lead:
             flags.append(f"实时报价({quote_day})与日线({market_day})跨度过大，请刷新日线")
         elif q_diff > 0:
             info_notes.append(f"盘中实时报价({quote_day})领先最近完整日线({market_day})，属正常盘中状态")

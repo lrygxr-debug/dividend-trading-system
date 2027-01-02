@@ -4,6 +4,11 @@
 
 ## 未发布
 
+### 跨年与长假容错修复 · 2027-01-02
+
+- **修复 2027 元旦新分段空返回导致刷新崩溃（P0）**：`data/fetcher.py::fetch_kline_daily()` 跳过未来分段，并在跨年新分段起始后 20 自然日内（`DATA_FETCH_CONFIG["new_year_empty_chunk_grace_days"]`）允许休市尚无交易日的尾段合法返回空，同时保持历史分段与逾期缺数据的严格报错拦截，修复 GitHub Actions 定时任务 `53180102194` 报错。
+- **修复长假首日盘中报价与国债滞后误锁全池**：`config/stock_pool.py` 新增 `quote_max_lead_calendar_days = 12` 并将 `treasury_max_lag_calendar_days` 调至 `12`，替换 `engine/review.py` 硬编码 `3` 天上限，避免元旦/春节/国庆节后首日全池被误判 `PAUSE_REVIEW`。
+
 ### V2.0.2 核心缺陷修复、双红利 ETF 底仓与 12 万整手实操升级 · 2026-12-30
 
 - **修复 P0 同步约束水填充与 ETF 门禁漏检**：重构 `engine/policy.py::allocate_constrained_weights()` 为同步 `min_alpha` 水填充，数学保证任何组合下严格满足单股 ≤15% 与穿透大类行业 ≤35%（根治方案 B 边界突破至 38.4% 问题）；`engine/tax_and_position.py` 门禁过滤覆盖 `entry_etf`，非 `ELIGIBLE` 的红利 ETF 同样冻结新增配额。
